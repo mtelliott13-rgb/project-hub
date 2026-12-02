@@ -117,6 +117,13 @@ export function mainLabel(domain: string): string {
   return TWO_PART.has(tail) && parts.length >= 3 ? parts[parts.length - 3] : parts[parts.length - 2];
 }
 
+/** The registrable domain: careers.acme.co.uk → acme.co.uk, mail.acme.com → acme.com. */
+export function registrableDomain(domain: string): string {
+  const parts = domain.toLowerCase().split('.').filter(Boolean);
+  const n = TWO_PART.has(parts.slice(-2).join('.')) && parts.length >= 3 ? 3 : 2;
+  return parts.slice(-n).join('.');
+}
+
 /** A company name as matching tokens: lowercase words, generic words and words under 3 letters dropped. */
 export function companyTokens(company: string): string[] {
   return company
@@ -162,7 +169,7 @@ export function matchesApplication(from: { name: string | null; domain: string }
     try {
       host = new URL(app.url).hostname.toLowerCase();
     } catch {}
-    if (host && !isJobPlatform(host) && !isFreeMail(host) && mainLabel(host) === mainLabel(from.domain)) return true;
+    if (host && !isJobPlatform(host) && !isFreeMail(host) && registrableDomain(host) === registrableDomain(from.domain)) return true;
   }
   return false;
 }

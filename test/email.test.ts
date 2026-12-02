@@ -537,6 +537,9 @@ describe('Career HQ company matching', () => {
   it("uses the posting link's domain unless it's a job board", () => {
     expect(m('Example Energy Partners', 'example.com', null, 'https://jobs.example.com/123')).toBe(true);
     expect(m('Example Energy Partners', 'lever.co', null, 'https://jobs.lever.co/example')).toBe(false);
+    // Same name, different domain: not the same company.
+    expect(m('Example Energy Partners', 'example.org', null, 'https://jobs.example.com/123')).toBe(false);
+    expect(m('Example Energy Partners', 'mail.example.com', null, 'https://jobs.example.com/123')).toBe(true);
   });
 });
 
