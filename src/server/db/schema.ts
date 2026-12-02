@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { CollectorConfig } from '../projects.ts';
 
 // Identity and match rules for each project. projects.yaml is the source of
@@ -224,3 +224,71 @@ export const noteDismissals = sqliteTable(
   },
   (t) => [uniqueIndex('note_dismissals_idx').on(t.projectSlug, t.lineHash)],
 );
+
+// Email (read-only Gmail, metadata only). Messages in your inbox from the last
+// 14 days: never bodies, attachments, or To/Cc addresses (To/Cc are read only
+// to set `schoolAddress`, then dropped). Turning Email off deletes all three tables.
+export const emailMessages = sqliteTable(
+  'email_messages',
+  {
+    // Gmail's message id.
+    id: text('id').primaryKey(),
+    threadId: text('thread_id').notNull(),
+    fromName: text('from_name'),
+    fromAddress: text('from_address').notNull(),
+    // Lowercase domain of fromAddress.
+    fromDomain: text('from_domain').notNull(),
+    subject: text('subject').notNull(),
+    // Gmail's snippet, cut to 200 characters.
+    snippet: text('snippet').notNull(),
+    receivedAt: integer('received_at', { mode: 'timestamp_ms' }).notNull(),
+    unread: integer('unread', { mode: 'boolean' }).notNull(),
+    // 'primary' | 'promotions' | 'social' | 'forums' | 'updates', or null.
+    category: text('category'),
+    // A To/Cc address was at your school domain (Settings); the addresses aren't kept.
+    schoolAddress: integer('school_address', { mode: 'boolean' }).notNull().default(false),
+    // The message has your school label (its name is a Settings field).
+    schoolLabel: integer('school_label', { mode: 'boolean' }).notNull().default(false),
+    // Opens the message in Gmail.
+    link: text('link').notNull(),
+    // Where the sorting rules put it (email-rules.ts), re-applied on every sync.
+    bucket: text('bucket', { enum: ['priority', 'other', 'low'] }).notNull().default('other'),
+    reason: text('reason'),
+    source: text('source', { enum: ['correction', 'rule', 'claude'] }),
+    // The project it's linked to (Career HQ applications).
+    projectSlug: text('project_slug').references(() => projects.slug, { onDelete: 'set null' }),
+    // Claude's answer, asked for at most once per message and kept, so a
+    // correction re-sorts without asking again. classifiedAt null = never asked.
+    claudeBucket: text('claude_bucket', { enum: ['priority', 'other', 'low'] }),
+    claudeReason: text('claude_reason'),
+    claudeConfidence: real('claude_confidence'),
+    classifiedAt: integer('classified_at', { mode: 'timestamp_ms' }),
+    syncedAt: integer('synced_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [index('email_messages_received_idx').on(t.receivedAt), index('email_messages_from_idx').on(t.fromAddress)],
+);
+
+export type EmailMessage = typeof emailMessages.$inferSelect;
+
+// "People I've written to": a keyed hash (HMAC-SHA-256, key in the Keychain)
+// of each lowercased address in your Sent mail's To/Cc, last 12 months. Never the address.
+export const emailContacts = sqliteTable('email_contacts', {
+  hash: text('hash').primaryKey(),
+  lastSentAt: integer('last_sent_at', { mode: 'timestamp_ms' }).notNull(),
+});
+
+// Your corrections: "always priority" / "never priority" for a sender (keyed
+// hash of the address) or a whole domain (keyed hash of the domain).
+export const emailCorrections = sqliteTable(
+  'email_corrections',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    kind: text('kind', { enum: ['sender', 'domain'] }).notNull(),
+    hash: text('hash').notNull(),
+    verdict: text('verdict', { enum: ['priority', 'not'] }).notNull(),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [uniqueIndex('email_corrections_idx').on(t.kind, t.hash)],
+);
+
+export type EmailCorrection = typeof emailCorrections.$inferSelect;

@@ -47,6 +47,8 @@ import { connectorRegistry } from './connectors/registry.ts';
 import { anthropicConnector } from './connectors/anthropic.ts';
 import { googleConnector } from './connectors/google.ts';
 import { googleCalendarBackend, sampleCalendarBackend } from './connectors/google-calendar.ts';
+import { googleGmailBackend, sampleGmailBackend } from './connectors/gmail.ts';
+import { emailService, type EmailService } from './email.ts';
 import { calendarService, type CalendarService } from './calendar.ts';
 import { taskService } from './tasks.ts';
 import { execaRunner } from './quick-add.ts';
@@ -183,10 +185,21 @@ function refreshTitleSoon(sessionId: string, cwd: string) {
 // Connectors: all off until connected on Settings → Connections. Secrets live
 // in the Keychain; a sample run (or a non-Mac) keeps them in memory, and its
 // connectors can't reach the network at all.
-// Google's sync is the calendar's: today through 14 days out, at start, every
-// 10 minutes and on Sync now. (`calendar` is set just below.)
+// Google's sync is the calendar's (today through 14 days out), then Email's if
+// it's on and Gmail was granted: at start, every 10 minutes and on Sync now.
+// Email's failures stay on Email and never mark the calendar failed.
+// (`calendar` and `email` are set just below.)
 let calendar: CalendarService;
-const google = googleConnector({ onSync: async () => ({ account: (await calendar.sync()).account }) });
+let email: EmailService;
+const google = googleConnector({
+  onSync: async () => {
+    const { account } = await calendar.sync();
+    await email.sync();
+    return { account };
+  },
+  // Disconnecting Google deletes all cached email data too.
+  onDisconnect: () => email.wipe(),
+});
 const connectors = connectorRegistry({
   db,
   secrets: SAMPLE || process.platform !== 'darwin' ? memorySecrets() : keychainSecrets(),
@@ -205,6 +218,14 @@ calendar = calendarService({
   db,
   backend: SAMPLE ? sampleCalendarBackend() : googleCalendarBackend(connectors, google),
   onChange: () => feed.notify(),
+});
+email = emailService({
+  db,
+  registry: connectors,
+  backend: SAMPLE ? sampleGmailBackend() : googleGmailBackend(connectors, google),
+  sample: SAMPLE,
+  onChange: () => feed.notify(),
+  log: (line) => console.log(`${new Date().toISOString()} ${scrub(line)}`),
 });
 
 const app = createApp({
@@ -231,6 +252,7 @@ const app = createApp({
   connectors,
   calendar,
   tasks: taskService(db, undefined, () => feed.notify()),
+  email,
   // Quick-add's `claude -p` runs are left out of the running-sessions poll, like Generate's.
   quickAddRunner: execaRunner(generatePids),
   sample: SAMPLE,
