@@ -26,7 +26,24 @@ import type { ConnectorRegistry } from './connectors/registry.ts';
 import { ConnectorError } from './connectors/types.ts';
 import { scrub } from './secrets.ts';
 import { getSetting, setSetting } from './settings.ts';
-import { addressesIn, CACHE_DAYS, categoryOf, cutSnippet, gmailLink, isSchoolAddress, parseFrom, SENT_DAYS } from './email-rules.ts';
+import {
+  addressesIn,
+  CACHE_DAYS,
+  categoryOf,
+  cutSnippet,
+  decidedByRules,
+  gmailLink,
+  inDomain,
+  isFreeMail,
+  isSchoolAddress,
+  matchesApplication,
+  parseFrom,
+  SENT_DAYS,
+  sortEmail,
+  type AppRef,
+  type SortInput,
+} from './email-rules.ts';
+import { BATCH_SIZE, MAX_BATCHES, sortBatch, type SortDeps } from './email-sort.ts';
 
 /** Inbox messages kept at most (newest first). */
 export const MAX_MESSAGES = 1000;
@@ -76,9 +93,14 @@ export type EmailDeps = {
   log?: (line: string) => void;
   /** Sample data: email comes from the seeded tables and never syncs. */
   sample?: boolean;
-  /** Called after the cache changed, to re-apply the sorting rules (phase 2). */
-  afterChange?: () => Promise<void> | void;
+  /** Career HQ applications across active projects (company, posting link, project). */
+  applications?: () => AppRef[];
+  /** Claude sorting (the quick-add runner); without it, nothing goes to Claude. */
+  sorter?: SortDeps;
 };
+
+/** A request the page made that can't be done (unknown message, refused domain). */
+export class EmailInputError extends Error {}
 
 export function emailService(deps: EmailDeps) {
   const { db, registry, backend, now = () => new Date(), onChange = () => {}, log = () => {}, sample = false } = deps;
@@ -86,6 +108,9 @@ export function emailService(deps: EmailDeps) {
   let syncing: Promise<void> | null = null;
   let contactsRunning: Promise<void> | null = null;
   let key: Buffer | null = null;
+  let classifying: Promise<void> | null = null;
+  // Batches that failed outright, per message: after two, it's Other for good.
+  const failures = new Map<string, number>();
 
   const get = (k: string) => getSetting(db, k);
   const set = (k: string, v: unknown) => setSetting(db, k, v);
@@ -258,7 +283,8 @@ export function emailService(deps: EmailDeps) {
         prune();
         set(S.lastSyncAt, now().toISOString());
         set(S.lastError, null);
-        await deps.afterChange?.();
+        await resort();
+        void classifyPending();
       } catch (e) {
         if (e instanceof GmailNotGranted) {
           const ctx = google();
@@ -313,7 +339,8 @@ export function emailService(deps: EmailDeps) {
           tx.delete(emailContacts).where(lt(emailContacts.lastSentAt, new Date(startedAt.getTime() - SENT_DAYS * DAY))).run();
         });
         set(S.contactsAt, startedAt.toISOString());
-        await deps.afterChange?.();
+        await resort();
+        void classifyPending();
         onChange();
       } catch (e) {
         // Tried again at the next sync; the inbox is unaffected.
@@ -362,6 +389,158 @@ export function emailService(deps: EmailDeps) {
   function setClaudeSort(on: boolean) {
     set(S.claudeSort, on ? true : null);
     onChange();
+    if (on) void classifyPending();
+  }
+
+  // -------------------------------------------------------------------------
+  // Sorting
+
+  /** Everything the rules need about each message (hashes computed once per address and domain). */
+  async function sortInputs(rows: EmailMessage[]): Promise<Map<string, SortInput>> {
+    const corrections = db.select().from(emailCorrections).all();
+    const bySender = new Map(corrections.filter((c) => c.kind === 'sender').map((c) => [c.hash, c.verdict]));
+    const byDomain = new Map(corrections.filter((c) => c.kind === 'domain').map((c) => [c.hash, c.verdict]));
+    const contacts = new Set(db.select({ hash: emailContacts.hash }).from(emailContacts).all().map((r) => r.hash));
+    let apps: AppRef[] = [];
+    try {
+      apps = deps.applications?.() ?? [];
+    } catch (e) {
+      log(`Email: couldn't read Career HQ applications: ${safe(e)}`);
+    }
+    const hashes = new Map<string, string>();
+    for (const r of rows) for (const v of [r.fromAddress, `@${r.fromDomain}`]) if (!hashes.has(v)) hashes.set(v, await hash(v.replace(/^@/, '')));
+    const out = new Map<string, SortInput>();
+    for (const r of rows) {
+      const a = hashes.get(r.fromAddress)!;
+      const d = hashes.get(`@${r.fromDomain}`)!;
+      out.set(r.id, {
+        category: r.category,
+        senderCorrection: bySender.get(a) ?? null,
+        domainCorrection: byDomain.get(d) ?? null,
+        application: apps.find((app) => matchesApplication({ name: r.fromName, domain: r.fromDomain }, app)) ?? null,
+        writtenTo: contacts.has(a),
+        claude: r.classifiedAt && r.claudeBucket ? { bucket: r.claudeBucket, reason: r.claudeReason, confidence: r.claudeConfidence ?? 0 } : null,
+      });
+    }
+    return out;
+  }
+
+  /** Re-applies the rules to cached mail (all of it, or one sender's). Never calls Claude. Returns how many changed. */
+  async function resort(only?: { address?: string; domain?: string }): Promise<number> {
+    let rows = db.select().from(emailMessages).all();
+    if (only?.address) rows = rows.filter((r) => r.fromAddress === only.address);
+    if (only?.domain) rows = rows.filter((r) => r.fromDomain === only.domain || r.fromDomain.endsWith(`.${only.domain}`));
+    if (rows.length === 0) return 0;
+    const inputs = await sortInputs(rows);
+    let changed = 0;
+    db.transaction((tx) => {
+      for (const r of rows) {
+        const res = sortEmail(inputs.get(r.id)!);
+        if (res.bucket === r.bucket && res.reason === r.reason && res.source === r.source && res.project === r.projectSlug) continue;
+        changed++;
+        tx.update(emailMessages).set({ bucket: res.bucket, reason: res.reason, source: res.source, projectSlug: res.project }).where(eq(emailMessages.id, r.id)).run();
+      }
+    });
+    if (changed) onChange();
+    return changed;
+  }
+
+  /**
+   * Asks Claude about messages the rules didn't decide and Claude never saw:
+   * newest first, batches of 25, at most 8 batches per run, one run at a time.
+   */
+  function classifyPending(): Promise<void> {
+    if (classifying) return classifying;
+    const sorter = deps.sorter;
+    if (sample || !sorter || get(S.claudeSort) !== true || sorter.backend() === 'none') return Promise.resolve();
+    classifying = (async () => {
+      const rows = db.select().from(emailMessages).orderBy(desc(emailMessages.receivedAt)).all().filter((r) => !r.classifiedAt);
+      if (rows.length === 0) return;
+      const inputs = await sortInputs(rows);
+      const pending = rows.filter((r) => !decidedByRules(inputs.get(r.id)!));
+      for (let b = 0; b < MAX_BATCHES && b * BATCH_SIZE < pending.length; b++) {
+        // Turned off, or Email off, while running: stop.
+        if (get(S.claudeSort) !== true || !status().enabled) break;
+        const batch = pending.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
+        const at = now();
+        try {
+          const verdicts = await sortBatch(
+            batch.map((r) => ({ id: r.id, fromName: r.fromName, fromDomain: r.fromDomain, subject: r.subject, snippet: r.snippet })),
+            sorter,
+          );
+          db.transaction((tx) => {
+            for (const r of batch) {
+              const v = verdicts.get(r.id);
+              // No valid answer for it: Other, and never asked again.
+              tx.update(emailMessages)
+                .set(v ? { claudeBucket: v.bucket, claudeReason: v.reason, claudeConfidence: v.confidence, classifiedAt: at } : { claudeBucket: 'other', claudeReason: null, claudeConfidence: 0, classifiedAt: at })
+                .where(eq(emailMessages.id, r.id))
+                .run();
+            }
+          });
+        } catch (e) {
+          // Never log what was sent: only that it failed.
+          const err = e as Error & { timedOut?: boolean };
+          log(`Email: Claude sorting failed (${err.timedOut || err.name === 'TimeoutError' ? 'timed out' : err.message.slice(0, 120)}); trying again at the next sync`);
+          db.transaction((tx) => {
+            for (const r of batch) {
+              const n = (failures.get(r.id) ?? 0) + 1;
+              failures.set(r.id, n);
+              if (n >= 2) tx.update(emailMessages).set({ claudeBucket: 'other', claudeReason: null, claudeConfidence: 0, classifiedAt: at }).where(eq(emailMessages.id, r.id)).run();
+            }
+          });
+          break;
+        }
+      }
+      await resort();
+    })()
+      .catch((e: unknown) => log(`Email: Claude sorting stopped: ${safe(e)}`))
+      .finally(() => {
+        classifying = null;
+      });
+    return classifying;
+  }
+
+  /** Why a whole-domain correction isn't allowed for this domain, or null. */
+  function domainRefusal(domain: string): string | null {
+    if (isFreeMail(domain)) return `${domain} is a free mail provider, so marking the whole domain would cover everyone on it. Choose "Just this sender".`;
+    const school = schoolDomain();
+    if (school && inDomain(domain, school)) return 'That is your school domain, so marking the whole domain would cover everyone there. Choose "Just this sender".';
+    return null;
+  }
+
+  /**
+   * "Mark as priority" / "Not priority" for a message's sender or whole domain.
+   * Stored as a keyed hash; that sender's (or domain's) cached mail is re-sorted now.
+   */
+  async function correct(messageId: string, verdict: 'priority' | 'not', scope: 'sender' | 'domain'): Promise<{ changed: number }> {
+    const m = db.select().from(emailMessages).where(eq(emailMessages.id, messageId)).get();
+    if (!m) throw new EmailInputError('That message is no longer in the cache.');
+    if (scope === 'domain') {
+      const why = domainRefusal(m.fromDomain);
+      if (why) throw new EmailInputError(why);
+    }
+    const h = await hash(scope === 'sender' ? m.fromAddress : m.fromDomain);
+    db.insert(emailCorrections)
+      .values({ kind: scope, hash: h, verdict, createdAt: now() })
+      .onConflictDoUpdate({ target: [emailCorrections.kind, emailCorrections.hash], set: { verdict, createdAt: now() } })
+      .run();
+    const changed = await resort(scope === 'sender' ? { address: m.fromAddress } : { domain: m.fromDomain });
+    onChange();
+    return { changed };
+  }
+
+  /** Removes your corrections (sender and domain) that apply to a message's sender, then re-sorts their mail. */
+  async function clearCorrection(messageId: string): Promise<{ changed: number }> {
+    const m = db.select().from(emailMessages).where(eq(emailMessages.id, messageId)).get();
+    if (!m) throw new EmailInputError('That message is no longer in the cache.');
+    const [a, d] = [await hash(m.fromAddress), await hash(m.fromDomain)];
+    db.delete(emailCorrections).where(and(eq(emailCorrections.kind, 'sender'), eq(emailCorrections.hash, a))).run();
+    db.delete(emailCorrections).where(and(eq(emailCorrections.kind, 'domain'), eq(emailCorrections.hash, d))).run();
+    const changed = await resort({ domain: m.fromDomain });
+    onChange();
+    void classifyPending();
+    return { changed };
   }
 
   /** Cached messages, newest first, optionally only those linked to a project. */
@@ -374,7 +553,7 @@ export function emailService(deps: EmailDeps) {
       .all();
   }
 
-  return { status, sync, refreshContacts, wipe, setEnabled, setClaudeSort, setSchool, list, hash, claudeSortOn: () => get(S.claudeSort) === true };
+  return { status, sync, refreshContacts, wipe, setEnabled, setClaudeSort, setSchool, list, resort, classifyPending, correct, clearCorrection, domainRefusal, hash, claudeSortOn: () => get(S.claudeSort) === true };
 }
 
 export type EmailService = ReturnType<typeof emailService>;

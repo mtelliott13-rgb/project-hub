@@ -205,6 +205,11 @@ export function execaRunner(pids?: Set<number>): Runner {
 
 /** The exact Claude Code command: no tools, no MCP, no user settings or hooks, no saved session, JSON out. */
 export function cliArgs(): string[] {
+  return claudeCliArgs(PARSED_JSON_SCHEMA);
+}
+
+/** The same locked-down `claude -p` for any JSON schema (quick-add, email sorting). */
+export function claudeCliArgs(schema: object): string[] {
   return [
     '-p',
     '--model',
@@ -221,7 +226,7 @@ export function cliArgs(): string[] {
     '--output-format',
     'json',
     '--json-schema',
-    JSON.stringify(PARSED_JSON_SCHEMA),
+    JSON.stringify(schema),
   ];
 }
 
@@ -240,6 +245,11 @@ export async function viaCli(text: string, ctx: ParseContext, run: Runner, bin =
 }
 
 export async function viaApi(text: string, ctx: ParseContext, registry: ConnectorRegistry): Promise<unknown> {
+  return apiJson(parsePrompt(text, ctx), PARSED_JSON_SCHEMA, registry, PARSE_TIMEOUT_MS);
+}
+
+/** One Messages API call with Haiku and a JSON schema, on your own key; returns the parsed JSON. */
+export async function apiJson(prompt: string, schema: object, registry: ConnectorRegistry, timeoutMs: number, maxTokens = 1024): Promise<unknown> {
   if (!registry.isActive('anthropic')) throw new Error('Connect the Anthropic API key first (Settings → Connections)');
   const c = registry.context('anthropic');
   const key = await c.secrets.get('api-key');
@@ -249,11 +259,11 @@ export async function viaApi(text: string, ctx: ParseContext, registry: Connecto
     headers: { 'x-api-key': key, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' },
     body: JSON.stringify({
       model: HAIKU_MODEL,
-      max_tokens: 1024,
-      output_config: { effort: 'low', format: { type: 'json_schema', schema: PARSED_JSON_SCHEMA } },
-      messages: [{ role: 'user', content: parsePrompt(text, ctx) }],
+      max_tokens: maxTokens,
+      output_config: { effort: 'low', format: { type: 'json_schema', schema } },
+      messages: [{ role: 'user', content: prompt }],
     }),
-    signal: AbortSignal.timeout(PARSE_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (res.status === 401 || res.status === 403) {
     await registry.markNeedsReconnect('anthropic', new AuthRejected('Anthropic rejected the saved API key. Replace it and connect again.'));

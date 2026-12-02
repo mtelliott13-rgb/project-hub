@@ -73,3 +73,138 @@ export function gmailLink(id: string, account: string | null): string {
   const base = account ? `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}` : 'https://mail.google.com/mail/u/0/';
   return `${base}#all/${id}`;
 }
+
+// ---------------------------------------------------------------------------
+// Sorting (phase 2). Each message gets a bucket, a short reason you can read,
+// and where the decision came from. First match wins:
+//   1. your corrections (this sender, then the whole domain)
+//   2. Career HQ: the sender's domain matches a company you applied to
+//   3. people you've written to (Sent mail)
+//   4. Gmail's Promotions, Social and Forums tabs → Low, no Claude call
+//   5. Claude's cached answer (if Claude sorting is on), else Other
+
+export type Bucket = 'priority' | 'other' | 'low';
+export const BUCKETS: Bucket[] = ['priority', 'other', 'low'];
+export type Source = 'correction' | 'rule' | 'claude';
+export const REASON_MAX = 59;
+export const MIN_CLAUDE_CONFIDENCE = 0.7;
+
+/** Free mail providers: never a company, and never a "whole domain" correction. */
+export const FREE_MAIL = [
+  'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'ymail.com', 'icloud.com', 'me.com', 'mac.com',
+  'aol.com', 'proton.me', 'protonmail.com', 'pm.me', 'gmx.com', 'gmx.net', 'mail.com', 'zoho.com', 'yandex.com', 'fastmail.com', 'hey.com', 'qq.com', '163.com',
+];
+/** Applicant tracking systems and job boards: their domain says nothing about the company. */
+export const JOB_PLATFORMS = [
+  'greenhouse.io', 'greenhouse-mail.io', 'lever.co', 'myworkday.com', 'workday.com', 'myworkdayjobs.com', 'ashbyhq.com', 'smartrecruiters.com', 'icims.com',
+  'jobvite.com', 'taleo.net', 'successfactors.com', 'bamboohr.com', 'workable.com', 'workablemail.com', 'rippling.com', 'breezy.hr', 'jazzhr.com',
+  'recruitee.com', 'teamtailor.com', 'eightfold.ai', 'avature.net', 'paylocity.com', 'ultipro.com', 'linkedin.com', 'indeed.com', 'indeedemail.com',
+  'joinhandshake.com', 'handshake.com', 'glassdoor.com', 'ziprecruiter.com', 'wellfound.com', 'builtin.com', 'simplyhired.com', 'hirebridge.com',
+];
+/** Words that say nothing about which company it is. */
+export const GENERIC_WORDS = new Set(['inc', 'llc', 'co', 'corp', 'group', 'the', 'company', 'technologies', 'solutions', 'labs']);
+// Second-level suffixes where the name sits one label further left (acme.co.uk).
+const TWO_PART = new Set(['co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'co.in', 'com.br', 'com.mx', 'co.za', 'com.sg']);
+
+export const isFreeMail = (domain: string) => FREE_MAIL.some((d) => inDomain(domain, d));
+export const isJobPlatform = (domain: string) => JOB_PLATFORMS.some((d) => inDomain(domain, d));
+
+/** The registrable name of a domain: careers.acme-robotics.com → acme-robotics. */
+export function mainLabel(domain: string): string {
+  const parts = domain.toLowerCase().split('.').filter(Boolean);
+  if (parts.length < 2) return parts[0] ?? '';
+  const tail = parts.slice(-2).join('.');
+  return TWO_PART.has(tail) && parts.length >= 3 ? parts[parts.length - 3] : parts[parts.length - 2];
+}
+
+/** A company name as matching tokens: lowercase words, generic words and words under 3 letters dropped. */
+export function companyTokens(company: string): string[] {
+  return company
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/&/g, ' ')
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !GENERIC_WORDS.has(t));
+}
+
+const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
+export type AppRef = { company: string; url: string | null; project: string };
+
+/**
+ * Whether mail from `from` is about the application to `app`:
+ * - never for free mail;
+ * - the sender's domain name: every company token is one of its words
+ *   (acme-robotics.com for "Acme Robotics Inc."), or the joined name equals it
+ *   (acmerobotics.com);
+ * - a job platform's domain: the same test against the sender's display name
+ *   ("Acme Robotics Recruiting" via greenhouse-mail.io);
+ * - the posting link's own domain (when it isn't a job platform), same name.
+ */
+export function matchesApplication(from: { name: string | null; domain: string }, app: AppRef): boolean {
+  if (isFreeMail(from.domain)) return false;
+  const tokens = companyTokens(app.company);
+  if (tokens.length === 0) return false;
+  const joined = tokens.join('');
+  const fits = (label: string) => {
+    const parts = label.split('-').filter(Boolean);
+    return parts.join('') === joined || tokens.every((t) => parts.includes(t));
+  };
+  if (isJobPlatform(from.domain)) {
+    if (!from.name) return false;
+    const w = words(from.name);
+    return tokens.every((t) => w.includes(t)) || w.join('').includes(joined);
+  }
+  if (fits(mainLabel(from.domain))) return true;
+  if (app.url) {
+    let host = '';
+    try {
+      host = new URL(app.url).hostname.toLowerCase();
+    } catch {}
+    if (host && !isJobPlatform(host) && !isFreeMail(host) && mainLabel(host) === mainLabel(from.domain)) return true;
+  }
+  return false;
+}
+
+/** Cuts a reason to under 60 characters, as plain text on one line. */
+export function cutReason(s: string): string {
+  const t = [...s.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()];
+  return t.length <= REASON_MAX ? t.join('') : t.slice(0, REASON_MAX - 1).join('') + '…';
+}
+
+export type SortInput = {
+  category: string | null;
+  senderCorrection: 'priority' | 'not' | null;
+  domainCorrection: 'priority' | 'not' | null;
+  /** The first application whose company matches, if any. */
+  application: AppRef | null;
+  /** The sender's address hash is in your Sent set. */
+  writtenTo: boolean;
+  /** Claude's cached answer, if it was asked. */
+  claude: { bucket: Bucket; reason: string | null; confidence: number } | null;
+};
+export type SortResult = { bucket: Bucket; reason: string | null; source: Source | null; project: string | null };
+
+const LOW_CATEGORIES: Record<string, string> = { promotions: 'Gmail: Promotions', social: 'Gmail: Social', forums: 'Gmail: Forums' };
+
+/** The five rules, in order; the first that matches decides. */
+export function sortEmail(m: SortInput): SortResult {
+  const corr = m.senderCorrection ? { v: m.senderCorrection, what: 'sender' } : m.domainCorrection ? { v: m.domainCorrection, what: 'domain' } : null;
+  if (corr) {
+    return corr.v === 'priority'
+      ? { bucket: 'priority', reason: `You marked this ${corr.what} as priority`, source: 'correction', project: null }
+      : { bucket: 'other', reason: `You marked this ${corr.what} as not priority`, source: 'correction', project: null };
+  }
+  if (m.application) return { bucket: 'priority', reason: cutReason(`Career HQ: ${m.application.company}`), source: 'rule', project: m.application.project };
+  if (m.writtenTo) return { bucket: 'priority', reason: "You've emailed them", source: 'rule', project: null };
+  if (m.category && LOW_CATEGORIES[m.category]) return { bucket: 'low', reason: LOW_CATEGORIES[m.category], source: 'rule', project: null };
+  if (m.claude) {
+    if (m.claude.confidence >= MIN_CLAUDE_CONFIDENCE && m.claude.reason) return { bucket: m.claude.bucket, reason: cutReason(`Claude: ${m.claude.reason}`), source: 'claude', project: null };
+    return { bucket: 'other', reason: "Claude wasn't sure", source: 'claude', project: null };
+  }
+  return { bucket: 'other', reason: null, source: null, project: null };
+}
+
+/** Whether rules 1–4 decide a message, so it never goes to Claude. */
+export const decidedByRules = (m: Omit<SortInput, 'claude'>) => sortEmail({ ...m, claude: null }).source !== null;

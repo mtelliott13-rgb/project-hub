@@ -5,12 +5,16 @@
 import type { Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { emailDto, type EmailService } from './email.ts';
+import { emailDto, EmailInputError, type EmailService } from './email.ts';
 import { checkSchoolDomain, checkSchoolLabel } from './email-rules.ts';
 
 // An empty string clears the school domain or label.
 const settingsBody = z
   .object({ enabled: z.boolean().optional(), claudeSort: z.boolean().optional(), schoolDomain: z.string().max(300).optional(), schoolLabel: z.string().max(100).optional() })
+  .strict();
+
+const correctionBody = z
+  .object({ messageId: z.string().regex(/^[0-9a-zA-Z_-]{1,64}$/), verdict: z.enum(['priority', 'not', 'clear']), scope: z.enum(['sender', 'domain']).optional() })
   .strict();
 
 export type EmailRouteDeps = { email: EmailService; origins: string[] };
@@ -54,6 +58,23 @@ export function addEmailRoutes(app: Hono, { email, origins }: EmailRouteDeps) {
     if (Object.keys(school).length) await email.setSchool(school);
     if (parsed.data.enabled !== undefined) await email.setEnabled(parsed.data.enabled);
     return c.json({ status: email.status() });
+  });
+
+  // "Mark as priority" / "Not priority" (just this sender or the whole domain), or "clear" to undo.
+  app.post('/api/email/corrections', async (c) => {
+    if (!ownOrigin(c)) return refuse(c);
+    const parsed = correctionBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Expected { messageId, verdict: "priority" | "not" | "clear", scope: "sender" | "domain" }' }, 400);
+    const { messageId, verdict, scope } = parsed.data;
+    if (!email.status().enabled) return c.json({ error: 'Email is off' }, 409);
+    try {
+      if (verdict === 'clear') return c.json(await email.clearCorrection(messageId));
+      if (!scope) return c.json({ error: 'Choose "Just this sender" or "Whole domain"' }, 400);
+      return c.json(await email.correct(messageId, verdict, scope));
+    } catch (e) {
+      if (e instanceof EmailInputError) return c.json({ error: e.message }, 400);
+      throw e;
+    }
   });
 
   app.post('/api/email/sync', async (c) => {

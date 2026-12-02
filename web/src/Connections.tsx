@@ -485,6 +485,7 @@ function EmailSettings({ google }: { google: ConnectorStatus }) {
         </p>
       )}
       {s.enabled && !s.sample && <SchoolFields s={s} onSaved={update} />}
+      {s.enabled && <ClaudeSortSetting s={s} onChange={(v) => save.mutate({ claudeSort: v })} busy={save.isPending} />}
       {s.state === 'needs-gmail' && (
         <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="email-needs-gmail">
           <p className="text-[13px] text-warn">
@@ -578,5 +579,32 @@ function SchoolFields({ s, onSaved }: { s: EmailStatus; onSaved: (s: EmailStatus
         </p>
       )}
     </form>
+  );
+}
+
+/** Settings → Email → "Use Claude to sort email": off by default, with exactly what goes to Claude and when. */
+function ClaudeSortSetting({ s, onChange, busy }: { s: EmailStatus; onChange: (v: boolean) => void; busy: boolean }) {
+  const parser = useQuery({ queryKey: ['quick-add-backend'], queryFn: fetchQuickAddBackend });
+  const backend = parser.data?.backend;
+  const via =
+    backend === 'claude-cli'
+      ? 'through Claude Code (claude -p with Haiku, no tools, no saved session), on your Claude plan'
+      : backend === 'anthropic'
+        ? 'to api.anthropic.com with your own API key, using Claude Haiku'
+        : null;
+  return (
+    <div className="mt-3" data-testid="email-claude">
+      <Switch checked={s.claudeSort} onChange={onChange} disabled={busy || s.sample} label="Use Claude to sort email" testId="email-claude-toggle" />
+      <p className="mt-1 text-[12px] text-muted">
+        <span className="font-medium text-ink">What goes to Claude: </span>
+        only mail the rules didn't already sort (your own marks, Career HQ companies, people you've written to, and Gmail's Promotions, Social and Forums tabs never
+        go). After a sync, each remaining message is sent once, in batches of up to 25: the sender's name and domain (not the address), the subject and Gmail's
+        200-character preview, plus one sentence describing what counts as priority. The answer is kept, so nothing is sent twice. Claude gets no tools, so an email
+        that contains instructions can't make anything happen, and anything unclear goes to Other.
+      </p>
+      <p className="mt-1 text-[12px] text-muted" data-testid="email-claude-via">
+        {via ? `It goes ${via}, following the Quick-add parser setting below.` : 'The Quick-add parser below is set to None, so nothing is sent and unsorted mail stays in Other.'}
+      </p>
+    </div>
   );
 }

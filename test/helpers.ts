@@ -17,6 +17,8 @@ import { taskService } from '../src/server/tasks.ts';
 import type { Runner } from '../src/server/quick-add.ts';
 import { emailService } from '../src/server/email.ts';
 import type { GmailBackend } from '../src/server/connectors/gmail.ts';
+import type { AppRef } from '../src/server/email-rules.ts';
+import { quickAddBackend } from '../src/server/reminders.ts';
 
 /** The hub's own origin in tests; requests go to full URLs so the Host check sees it. */
 export const HUB = 'http://127.0.0.1:4747';
@@ -42,6 +44,10 @@ export function testDeps(
     fetch?: typeof fetch;
     calendarBackend?: (registry: ConnectorRegistry) => CalendarBackend;
     gmailBackend?: (registry: ConnectorRegistry) => GmailBackend;
+    /** Career HQ applications for email sorting. */
+    applications?: () => AppRef[];
+    /** Runs `claude -p` for email sorting (defaults to the quick-add runner, which fails). */
+    sortRunner?: Runner;
     now?: () => Date;
     quickAddRunner?: Runner;
     sample?: boolean;
@@ -74,6 +80,16 @@ export function testDeps(
     backend: opts.gmailBackend?.(connectors) ?? { profile: noGmail, labels: noGmail, list: noGmail, get: noGmail, history: noGmail },
     now: opts.now,
     sample: opts.sample,
+    applications: opts.applications,
+    sorter: {
+      backend: () => quickAddBackend(db, opts.sample),
+      registry: connectors,
+      run:
+        opts.sortRunner ??
+        (async () => {
+          throw new Error('tests never run claude');
+        }),
+    },
   });
   const launched: LaunchPlan[] = [];
   // Fake processes for collector tests: port -> listeners.
