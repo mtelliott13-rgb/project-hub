@@ -224,7 +224,7 @@ For each later phase: "Do Phase N from SPEC.md, same rules." With Codex the spec
 
 ## Today page and connectors (added November 2026)
 
-The first step toward a personal dashboard: a **Today** page with Google Calendar and quick-add reminders, built on a connector foundation that later connectors reuse (Gmail through the same Google connector, a Fidelity portfolio through SnapTrade, news).
+The first step toward a personal dashboard: a **Today** page with Google Calendar and quick-add reminders, built on a connector foundation that later connectors reuse (Gmail through the same Google connector, below; a Fidelity portfolio through SnapTrade, news).
 
 | Part | What it does |
 | --- | --- |
@@ -238,6 +238,24 @@ The first step toward a personal dashboard: a **Today** page with Google Calenda
 | Notes | Lines that look dated (weekday, tomorrow, month and day, 12/3, 3pm) get an "Add to calendar?" suggestion, found locally; a line goes to the parser only when clicked, then the same preview. Dismissed lines are remembered by hash. |
 
 **Request safety.** Every endpoint that changes something requires the hub's own Origin, as well as the page token and JSON. The OAuth callback can't carry them, since Google's redirect is a top-level navigation, so the one-time state and PKCE protect it instead. `pnpm check:secrets` scans staged lines (and all tracked files in CI) for secrets and personal data.
+
+## Email (added December 2026)
+
+Step 2 of the personal dashboard: read-only Gmail through the same Google connector, sorted so priority mail is at the top of Today. Everything in this feature is called **Email**, so it never gets mixed up with the Inbox page for unfiled links.
+
+| Part | What it does |
+| --- | --- |
+| Access | A separate Email toggle on the Google connector, off by default. While it's on, Connect/Reconnect asks for `calendar.events` plus `gmail.readonly` and nothing else. The scopes Google actually granted come from the token answer; without Gmail the calendar keeps working and Settings and the Email card say "Reconnect to add Gmail". Installed apps get no incremental authorization, so an existing connection needs one Reconnect. |
+| Metadata only | Every Gmail request is built by one function and checked before sending: GET only, `messages.get` with `format=metadata` and only From, Subject, Date, To and Cc, plus a `fields` mask; never `full` or `raw`, never attachments. A test fails if any request asks for more. |
+| Sync | Inbox mail from the last 14 days, at start, every 10 minutes (after the calendar) and on Sync now. After the first full sync, Gmail's history API; an expired history id means a full sync. Three requests at a time, backoff on rate limits. Email failures stay on Email and never mark the calendar failed. |
+| Stored | `email_messages`: Gmail id, thread id, sender name and address, subject, snippet (200 characters), date, unread, Gmail category, the school flags, a Gmail link, and the sorting result with Claude's cached answer. Older than 14 days or out of the inbox: deleted. To/Cc are read only to set the school flag. |
+| People I've written to | Once a day, To/Cc of Sent mail from the last 12 months, stored in `email_contacts` only as a keyed hash (HMAC-SHA-256, key in the Keychain) of each lowercased address. |
+| School mail | A school domain and a Gmail label name, Settings fields kept only in the local database (empty by default; the public repo names no school). Mail to that domain, or with that label, gets a pill named after the label. |
+| Sorting | Bucket (Priority, Other, Low), a short reason and a source; first match wins: your corrections (sender, then whole domain; keyed hashes in `email_corrections`), a Career HQ company (its domain, a job platform's sender name, or the posting link's domain; never free mail; linked to the project), people you've written to, Gmail's Promotions/Social/Forums tabs (Low), then Claude if on, else Other. Rules re-run on every sync. |
+| Claude sorting | Off by default. The quick-add runner (`claude -p` with Haiku, no tools, no MCP, no saved session, a JSON schema, 60 s) or the Anthropic API, per the quick-add parser setting. Batches of up to 25, at most 8 per run: a short id, the sender's name and domain, subject and snippet, plus a description of what counts as priority. Strict validation (known ids, three buckets, reason under 60 characters, confidence 0–1); invalid or under 0.7 is Other. Each message asked once; corrections re-sort without asking again. |
+| Corrections | Each row's menu: Mark as priority / Not priority, then Just this sender / Whole domain (refused for free mail and the school domain), or Clear my mark. That sender's mail re-sorts at once. |
+| Today page | Email card beside the Agenda: Priority (unread first, then newest) with sender, subject, snippet, time-ago, reason chip, school pill and project chip; Other folded with a count; Low behind "Show low priority (N)". One clear button per setup state. The banner counts unread priority mail. Career HQ's project page has a collapsed Email section. |
+| Privacy | Email is never exposed through MCP or `/agent` (tested). Turning Email off or disconnecting Google deletes every email table, the bookkeeping and the hash key. `check:secrets` compares staged lines with real synced subjects and sender names, and flags the saved school domain everywhere. Samples and tests use made-up mail at example domains only. |
 
 ## Before you start
 

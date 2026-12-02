@@ -13,7 +13,7 @@ I left off.
 
 I use it every day on my own projects. The screenshot and `sample-data/` use made-up content so my job applications, chats and notes stay private.
 
-**TypeScript · Hono · SQLite/Drizzle · React · Vite · Tailwind · Vitest**: 364 tests, CI on every push.
+**TypeScript · Hono · SQLite/Drizzle · React · Vite · Tailwind · Vitest**: 407 tests, CI on every push.
 
 It runs on your own Mac, listens only on `127.0.0.1`, and keeps its data in
 `~/.project-hub/`. Project data stays on this Mac. What goes out:
@@ -36,6 +36,26 @@ It runs on your own Mac, listens only on `127.0.0.1`, and keeps its data in
   - If Google rejects the sign-in, it stops and waits for Reconnect.
   - It keeps only each event's title, times, link and linked project, never
     descriptions, locations or guests.
+- **Gmail, read-only, only after I turn on Email** (Settings → Connections →
+  Google → Email; off by default). It uses Gmail's read-only permission and
+  asks for headers only, never message bodies or attachments:
+  - At start, every 10 minutes and on "Sync now", it reads my inbox from the
+    last 14 days (first a full read, then only what changed, through Gmail's
+    history API).
+  - It keeps each message's sender name and address, subject, Gmail's
+    200-character preview, date, unread flag and Gmail tab. To and Cc are read
+    only to set a school flag and aren't kept.
+  - Once a day it reads To and Cc of my Sent mail from the last 12 months and
+    keeps only a keyed hash of each address (HMAC, key in the Keychain), to
+    recognise people I've written to.
+  - Mail older than 14 days, or no longer in the inbox, is deleted. Turning
+    Email off deletes all of it.
+- **Claude, for email sorting, only if I turn it on** (off by default). Mail
+  the hub's own rules didn't sort goes to Claude once per message, in batches
+  of up to 25: the sender's name and domain (not the address), the subject and
+  the preview, plus one sentence about what counts as priority. It goes the
+  same way as quick-add's parser (below): Claude Code, the Anthropic API, or
+  nowhere with None.
 - **Quick-add's parser, only when I press Enter in the quick-add bar** (or
   click a note's "Add to calendar?"). It sends the text I typed, today's date
   and time, my time zone and my project names and slugs, and nothing else.
@@ -54,9 +74,17 @@ It runs on your own Mac, listens only on `127.0.0.1`, and keeps its data in
 ## What it does
 
 - **Today** (the page it opens on; Settings can switch to Projects): my Google
-  Calendar for today with a "now" line and the next 7 days, undated tasks with
-  "Add date" to make one an event, what to pick up, and what's running. Each
-  project page has an Upcoming section with its own events and tasks.
+  Calendar for today with a "now" line and the next 7 days, priority email,
+  undated tasks with "Add date" to make one an event, what to pick up, and
+  what's running. Each project page has an Upcoming section with its own events
+  and tasks.
+- **Email** (read-only Gmail): priority mail at the top of Today. Replies from
+  companies in my Career HQ applications and people I've written to come
+  first, Gmail's Promotions, Social and Forums tabs drop to Low, and the rest
+  is Other, or sorted by Claude if I turn that on. Each row says why it's
+  there ("Career HQ: Acme", "You've emailed them"), and a menu marks a sender
+  or whole domain as priority or not. Career HQ's project page lists the mail
+  linked to its applications.
 - **Projects** defined in `~/.project-hub/projects.yaml` (folders, repos, GitHub
   names, keywords). You can edit them from the page, and the page keeps your
   comments and layout. Hand edits show up live.
@@ -126,6 +154,13 @@ It runs on your own Mac, listens only on `127.0.0.1`, and keeps its data in
 - **Application data stays on the page.** The review queue, fill sheets and job
   feed are never exposed through MCP or `/agent`, and neither are project
   notes or Monetize drafts. Tests check this.
+- **Email is read-only, headers only, and stays on the page.** The hub asks
+  only for `gmail.readonly`, so it can't send, archive, label, delete or mark
+  anything read, even by mistake. Every Gmail request is built in one place
+  and checked before it's sent: `format=metadata` with five named headers,
+  never `full` or `raw`, never attachments; a test fails if any request asks
+  for more. Email never goes through MCP or `/agent` (also tested), and email
+  text is shown as plain text only.
 
 ## Built with AI-assisted development
 
@@ -166,10 +201,11 @@ pnpm sample       # starts the hub on the sample data
 
 Then open:
 
-- <http://127.0.0.1:4748/>: Today, with made-up events and tasks (no Google
-  connection; nothing leaves your Mac)
+- <http://127.0.0.1:4748/>: Today, with made-up events, email and tasks (no
+  Google connection; nothing leaves your Mac). Opening a sample email goes to
+  Gmail, which won't find it.
 - <http://127.0.0.1:4748/projects>: the project cards
-- <http://127.0.0.1:4748/p/career-hq>: Applications and Job feed
+- <http://127.0.0.1:4748/p/career-hq>: Applications, Job feed and Email
 - <http://127.0.0.1:4748/p/land-cover>: Toolkit and notes
 - <http://127.0.0.1:4748/ideas>: Ideas across all four projects
 
@@ -235,6 +271,59 @@ says **Needs reconnect**, with a **Reconnect** button that takes you straight
 through Google's sign-in and back. Your cached events stay on the page until
 then. The hub doesn't retry on its own.
 
+## Turn on Email (read-only Gmail)
+
+Email uses the same Google client as the calendar.
+
+1. **Turn on the Gmail API.** In the Google Cloud console, APIs & Services →
+   Library, search for **Gmail API** and click **Enable**.
+2. **Turn on Email.** Settings → Connections → Google → Email → **Show my Gmail
+   on the Today page**.
+3. **Reconnect once.** Google doesn't let desktop apps add a permission to an
+   existing sign-in (no incremental authorization), so if Google was already
+   connected, click **Reconnect to add Gmail** and leave the Gmail box ticked
+   on Google's page. If you untick it, the calendar keeps working and the Email
+   card keeps offering the Reconnect.
+
+**Why read-only.** The hub only needs to show mail, so it asks for
+`gmail.readonly` and nothing else. Even a bug in the hub couldn't send,
+delete, archive, label or mark mail as read.
+
+**What it keeps.** Message headers from the last 14 days (sender, subject,
+date, Gmail's preview, unread, Gmail tab), and keyed hashes of the addresses
+you've emailed. Nothing older than 14 days, no bodies, no attachments, no To
+or Cc addresses. Turning Email off, or disconnecting Google, deletes it all,
+including the hashes and their key.
+
+**How it sorts.** First match wins: your own marks (a sender, or a whole
+domain; not allowed for free mail or your school domain), a company in your
+Career HQ applications, someone you've written to, then Gmail's Promotions,
+Social and Forums tabs (Low). The rest is Other, unless **Use Claude to sort
+email** is on.
+
+**What goes to Claude**, only with that switch on: each unsorted message once,
+in batches of up to 25, as the sender's name and domain, subject and preview,
+plus one sentence saying what counts as priority. Claude runs with no tools,
+so an email containing instructions can't make anything happen, and its
+answers are checked strictly; anything unclear goes to Other. It follows the
+quick-add parser setting: Claude Code on your plan, the Anthropic API with
+your key, or nothing with None.
+
+**School mail (optional).** If your school mail is a separate account, have it
+pass mail on to your Gmail and let Gmail label it:
+
+1. In the school account's mail settings, add a rule that **redirects** all
+   mail to your Gmail address. Redirect rather than forward: a redirected
+   message keeps its original sender, while a forwarded one looks like it came
+   from you, so the hub couldn't sort it.
+2. In Gmail, Settings → Filters → **Create a new filter** with
+   `to:(@yourschool.edu)` (your school's domain), and choose **Apply the
+   label** with a new label such as "School".
+3. In the hub, Settings → Connections → Google → Email, enter the school domain
+   and the label name. Mail sent to that domain, or carrying that label, gets
+   a pill named after the label. Both are kept only in the hub's local
+   database, never in the repo.
+
 ## Development
 
 ```sh
@@ -247,9 +336,11 @@ pnpm check:secrets  # staged lines: secrets, real emails, my own paths and data
 `pnpm check:secrets` runs before every commit (and over every tracked file in
 CI with `--all`). It flags Google client secrets and tokens, Anthropic keys,
 private keys and email addresses outside the example domains. On my Mac it also
-flags my own git email and home path, and, in staged lines, the names of my
-real projects and the titles of my real events and tasks. It reads those from
-`~/.project-hub` when it runs, so the script itself holds none of them.
+flags my own git email, home path, time zone and school domain, and, in staged
+lines, the names of my real projects, the titles of my real events and tasks,
+and the subjects and sender names of my synced email (sender names already in
+the repo, like "GitHub", don't count). It reads those from `~/.project-hub`
+when it runs, so the script itself holds none of them.
 
 Stack: a Hono server running as plain TypeScript on Node (no build step for the
 server), SQLite through Drizzle, React with Vite and Tailwind. `SPEC.md` is the
