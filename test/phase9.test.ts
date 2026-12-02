@@ -9,9 +9,11 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { agoText } from '../src/server/agent-routes.ts';
 import { createApp } from '../src/server/app.ts';
+import { googleConnector } from '../src/server/connectors/google.ts';
 import { MIGRATIONS_DIR } from '../src/server/config.ts';
 import { openDb } from '../src/server/db/index.ts';
-import { sessions } from '../src/server/db/schema.ts';
+import { emailMessages, sessions } from '../src/server/db/schema.ts';
+import { setSetting } from '../src/server/settings.ts';
 import { ALLOW_RULES, withAllowRules, withDesktopEntry, withoutAllowRules, withoutDesktopEntry } from '../src/server/mcp-config.ts';
 import { createMcpServer, HUB_DOWN, hubFetch } from '../src/server/mcp-server.ts';
 import type { RepoStatus } from '../src/server/repos.ts';
@@ -35,7 +37,8 @@ function setup() {
   const dir = tmp();
   for (const f of ['radar', 'career', 'old']) fs.mkdirSync(path.join(dir, f));
   const db = openDb(path.join(dir, 'hub.db'), MIGRATIONS_DIR);
-  const t = testDeps(db);
+  // Google is registered (never connected) so Email's routes exist as they do in the hub.
+  const t = testDeps(db, { connectors: [googleConnector()] });
   cleanups.push(() => t.files.close());
   fs.writeFileSync(
     t.projectsFile,
@@ -350,6 +353,49 @@ describe('MCP server', () => {
     expect(r.isError).toBe(true);
     expect(text(r)).toBe(HUB_DOWN);
     await client.close();
+  });
+});
+
+describe('email stays out of /agent and MCP', () => {
+  it('no route or tool answers with email, even with mail cached and linked to a project', async () => {
+    const s = setup();
+    const { db, t } = s;
+    const SUBJECT = 'Zq private subject 7731';
+    const SENDER = 'zq-sender-7731@example.com';
+    setSetting(db, 'connector.google.email-enabled', true);
+    db.insert(emailMessages)
+      .values({ id: 'm1', threadId: 'm1', fromName: 'Zq Sender', fromAddress: SENDER, fromDomain: 'example.com', subject: SUBJECT, snippet: 'zq snippet 7731', receivedAt: new Date(), unread: true, link: 'https://mail.google.com/mail/u/0/#all/m1', bucket: 'priority', reason: 'Career HQ: Zq Co', source: 'rule', projectSlug: 'career', syncedAt: new Date() })
+      .run();
+    // The page does see it (with its token)...
+    expect(JSON.stringify(await (await s.app.request(`${HUB}/api/email`, { headers: { 'X-Hub-Token': 'ui-t0ken' } })).json())).toContain(SUBJECT);
+    // ...but no /agent route does, and there is no email route there.
+    for (const url of ['/agent/v1/projects', '/agent/v1/projects?include_archived=1', '/agent/v1/projects/career', '/agent/v1/sessions', '/agent/v1/ideas', '/agent/v1/projects/career/toolkit', '/agent/v1/agenda']) {
+      const r = await s.get(url);
+      expect(r.status).toBe(200);
+      expect(JSON.stringify(r.body)).not.toMatch(/7731|Zq Co|zq-sender/i);
+    }
+    for (const url of ['/agent/v1/email', '/agent/v1/emails', '/agent/v1/mail', '/agent/v1/projects/career/email']) {
+      const r = await s.app.request(`${HUB}${url}`, { headers: { 'X-Agent-Token': AGENT_TOKEN } });
+      expect(r.status).not.toBe(200);
+      expect(await r.text()).not.toMatch(/7731|Zq Co|zq-sender/i);
+    }
+    // The agent token doesn't open the page's email API either.
+    expect((await s.get('/api/email', { 'X-Agent-Token': AGENT_TOKEN })).status).toBe(403);
+    // Every MCP tool, called on the project with linked mail.
+    const fetcher = ((url: string, init?: RequestInit) => s.app.request(url, init)) as typeof fetch;
+    const server = createMcpServer(hubFetch(HUB, AGENT_TOKEN, fetcher));
+    const [a, c] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'test', version: '0' });
+    await Promise.all([server.connect(a), client.connect(c)]);
+    cleanups.push(() => void client.close());
+    const { tools } = await client.listTools();
+    expect(tools.map((x) => `${x.name} ${x.description}`).join(' ')).not.toMatch(/email|gmail|inbox/i);
+    const args: Record<string, Record<string, unknown>> = { get_project: { slug: 'career' }, recent_sessions: { slug: 'career' }, get_toolkit: { slug: 'career' } };
+    for (const tool of tools.filter((x) => x.name !== 'add_reminder')) {
+      const out = JSON.stringify(await client.callTool({ name: tool.name, arguments: args[tool.name] ?? {} }));
+      expect(out).not.toMatch(/7731|Zq Co|zq-sender/i);
+    }
+    void t;
   });
 });
 

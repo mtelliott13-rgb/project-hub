@@ -5,7 +5,9 @@
 import { useQuery } from '@tanstack/react-query';
 import type { ComponentType, ReactNode } from 'react';
 import { describeEvent } from '../../../src/server/activity.ts';
-import { fetchCollector, fetchFiles, fetchMonetize, type ProjectDto } from '../api.ts';
+import { fetchCollector, fetchEmail, fetchFiles, fetchMonetize, type ProjectDto } from '../api.ts';
+import { projectEmailSummary } from '../email/model.ts';
+import { EmailSection } from './EmailSection.tsx';
 import { runningCounts, runningLabel } from '../colors.ts';
 import { ProjectIdeas } from '../IdeasPage.tsx';
 import { ago } from '../ui.tsx';
@@ -75,6 +77,13 @@ function CollectorSummary({ slug }: { slug: string }) {
   return <>{`${words[s.state]} · port ${s.port}`}</>;
 }
 
+function EmailSummary({ slug }: { slug: string }) {
+  const data = useQuery({ queryKey: ['email', slug], queryFn: () => fetchEmail(slug) }).data;
+  if (!data) return null;
+  if (!data.status.enabled) return <>Email is off</>;
+  return <>{projectEmailSummary(data.messages)}</>;
+}
+
 function TimelineSummary({ slug }: { slug: string }) {
   const last = useActivity()?.[slug]?.last;
   return <>{last ? `Last: ${describeEvent(last)} · ${ago(last.at)}` : 'Nothing yet'}</>;
@@ -109,6 +118,16 @@ export const SECTIONS: Section[] = [
     show: (p) => p.jobFeed !== null,
     defaultOpen: false,
     summary: (p) => (p.jobFeed?.error ? "Feed can't be read" : `${plural(p.jobFeed?.postings ?? 0, 'posting')}${p.jobFeed?.generated ? ` · updated ${ago(p.jobFeed.generated)}` : ''}`),
+  },
+  {
+    // Mail linked to this project's applications (Career HQ), from the Email sorting rules.
+    id: 'email',
+    title: () => 'Email',
+    column: 'main',
+    Component: EmailSection,
+    show: (p) => p.applications !== null,
+    defaultOpen: false,
+    summary: (p) => <EmailSummary slug={p.slug} />,
   },
   {
     id: 'toolkit',

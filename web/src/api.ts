@@ -331,3 +331,5 @@ export type EmailAnswer = { status: EmailStatus; messages: EmailDto[] };
 export const fetchEmail = (project?: string) => hub<EmailAnswer>(`/api/email${project ? `?project=${project}` : ''}`);
 export const saveEmailSettings = (patch: { enabled?: boolean; claudeSort?: boolean; schoolDomain?: string; schoolLabel?: string }) => hub<{ status: EmailStatus }>('/api/email/settings', { method: 'PUT', body: patch });
 export const syncEmail = () => hub<{ status: EmailStatus }>('/api/email/sync', { method: 'POST', body: {} });
+export const correctEmail = (body: { messageId: string; verdict: 'priority' | 'not' | 'clear'; scope?: 'sender' | 'domain' }) =>
+  hub<{ changed: number }>('/api/email/corrections', { method: 'POST', body });

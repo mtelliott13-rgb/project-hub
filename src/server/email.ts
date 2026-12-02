@@ -140,6 +140,9 @@ export function emailService(deps: EmailDeps) {
   const schoolLabel = () => str(S.schoolLabel);
 
   function status(): EmailStatus {
+    if (!registry.ids().includes('google')) {
+      return { state: 'off', enabled: false, claudeSort: false, lastSyncAt: null, error: null, schoolDomain: null, schoolLabel: null, canConnect: false, sample };
+    }
     const ctx = google();
     const enabled = sample || emailEnabled(ctx);
     const conn = registry.state('google');
