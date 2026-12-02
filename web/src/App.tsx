@@ -72,12 +72,13 @@ export function App() {
   return (
     <div className="min-h-screen bg-page text-ink">
       <header className="sticky top-0 z-20 border-b border-line bg-card">
-        <nav className="mx-auto flex h-[60px] max-w-[1240px] items-center gap-3 px-4 sm:gap-5 sm:px-6" aria-label="Main">
+        {/* Below lg: two rows (logo and buttons, then the tabs full width), so no tab is cut off. lg and up: one 60px row. */}
+        <nav className="mx-auto flex max-w-[1240px] flex-wrap items-center gap-x-3 px-4 pt-2 sm:gap-x-5 sm:px-6 lg:h-[60px] lg:flex-nowrap lg:gap-5 lg:pt-0" aria-label="Main">
           <Link to="/" className="flex shrink-0 items-center gap-2 text-[15px] font-bold">
             <span aria-hidden className="inline-block size-6 rounded-[7px] bg-gradient-to-br from-accent to-accent-2 shadow-glow" />
             <span className="hidden sm:inline">Project Hub</span>
           </Link>
-          <div className="flex h-full items-stretch gap-1 overflow-x-auto sm:gap-2">
+          <div className="order-last -mx-1.5 flex h-11 w-[calc(100%+0.75rem)] items-stretch gap-1 overflow-x-auto sm:gap-2 lg:order-none lg:mx-0 lg:h-full lg:w-auto">
             {tabs.map((t) => (
               <Link
                 key={t.to}
@@ -100,7 +101,7 @@ export function App() {
           <SwitcherButton onClick={() => setFinding(true)} />
           <PrimaryButton onClick={() => setAdding(true)} title="Add a project to projects.yaml">
             <Plus size={14} aria-hidden />
-            <span className="hidden sm:inline">New project</span>
+            <span className="hidden whitespace-nowrap sm:inline">New project</span>
             <span className="sr-only sm:hidden">New project</span>
           </PrimaryButton>
           <span aria-hidden className="hidden size-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#E9EEFF] to-[#FFEFD8] text-muted sm:inline-flex">

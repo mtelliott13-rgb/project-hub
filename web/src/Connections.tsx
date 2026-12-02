@@ -69,7 +69,7 @@ const inputClass =
 export function ConnectionsSection() {
   const q = useQuery({ queryKey: ['connectors'], queryFn: fetchConnectors });
   return (
-    <section id="connections" aria-labelledby="connections-h" className="scroll-mt-20 space-y-3" data-testid="connections">
+    <section id="connections" aria-labelledby="connections-h" className="scroll-mt-28 space-y-3 lg:scroll-mt-20" data-testid="connections">
       <div>
         <h2 id="connections-h" className="text-[15px] font-semibold text-ink">
           Connections

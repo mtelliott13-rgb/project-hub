@@ -36,7 +36,9 @@ export function SwitcherButton({ onClick }: { onClick: () => void }) {
     >
       <Search size={15} aria-hidden />
       <span className="hidden flex-1 text-left sm:inline">Find a project</span>
-      <Kbd className="hidden sm:inline-flex">⌘K</Kbd>
+      <span className="hidden sm:inline-flex">
+        <Kbd>⌘K</Kbd>
+      </span>
     </button>
   );
 }
