@@ -34,7 +34,7 @@ items:
     title: "Data Analyst Intern"
     status: "draft"
     fit: "reach"
-    location: "Denver, CO"
+    location: "Riverton, EX"
     url: "https://example.com/jobs/123"
     added: "2026-11-03"
     deadline: "2026-12-01"
@@ -855,9 +855,9 @@ const FEED = {
     { company: 'Nowhere Inc', ok: false, error: 'HTTP 404' },
   ],
   postings: [
-    { id: 'ashby:example-co:0a1b-2c3d', company: 'Example Co', title: 'Data Intern', location: 'Denver, CO', level: 'intern', location_reason: 'colorado', url: 'https://example.com/jobs/999', apply_url: 'https://example.com/jobs/999/apply', source: 'ashby', posted_on: '', first_seen: '2026-11-08', age_days: 0, open_30_plus: false, reposted: 1, new: true, fit: null },
+    { id: 'ashby:example-co:0a1b-2c3d', company: 'Example Co', title: 'Data Intern', location: 'Riverton, EX', level: 'intern', location_reason: 'home_region', url: 'https://example.com/jobs/999', apply_url: 'https://example.com/jobs/999/apply', source: 'ashby', posted_on: '', first_seen: '2026-11-08', age_days: 0, open_30_plus: false, reposted: 1, new: true, fit: null },
     // Same job as Acme's packet (its apply_url matches the queue item's url, give or take a trailing slash).
-    { id: 'greenhouse:acme:123', company: 'Acme Energy', title: 'Data Analyst Intern', location: 'Denver, CO', level: 'intern', location_reason: 'colorado', url: 'https://boards.example.com/acme/123', apply_url: 'https://example.com/jobs/123/', source: 'greenhouse', age_days: 12, open_30_plus: false, reposted: 0, new: false, fit: null },
+    { id: 'greenhouse:acme:123', company: 'Acme Energy', title: 'Data Analyst Intern', location: 'Riverton, EX', level: 'intern', location_reason: 'home_region', url: 'https://boards.example.com/acme/123', apply_url: 'https://example.com/jobs/123/', source: 'greenhouse', age_days: 12, open_30_plus: false, reposted: 0, new: false, fit: null },
     { id: 'lever:made-up:abc', company: 'Made Up', title: 'Summer Analyst', location: 'United States', level: 'intern', location_reason: 'us_internship_season_not_stated', url: 'https://example.com/m', apply_url: 'https://example.com/m', source: 'lever', age_days: 40, open_30_plus: true, reposted: 0, new: false, fit: 'possible' },
     { id: 'workday:odd:1', company: 'Odd', title: 'Odd Id', url: 'https://example.com/o', apply_url: 'https://example.com/o' },
     { company: 'No id' },
@@ -1200,7 +1200,7 @@ describe("Resume in Word, and both PDFs by Career HQ's fingerprint check", () =>
 describe('Add a job: launch-manual with a link, pasted text, or both', () => {
   // A made-up posting. MARKER must never show up in a log, an answer or a file the hub writes.
   const MARKER = 'MADEUP-MARKER-7f3a';
-  const POSTING = `Made-Up Analytics Co — Junior Data Analyst (Denver, CO)\n\nYou'll build dashboards. Café hours, naïve résumé parsing 🙂.\nRef ${MARKER}\n`;
+  const POSTING = `Made-Up Analytics Co — Junior Data Analyst (Riverton, EX)\n\nYou'll build dashboards. Café hours, naïve résumé parsing 🙂.\nRef ${MARKER}\n`;
   const LINK = 'https://jobs.example.com/made-up/123?src=hub#apply';
 
   function manualSetup(mode: FakeMode = 'manual') {
