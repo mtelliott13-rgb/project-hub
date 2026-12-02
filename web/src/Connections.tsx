@@ -9,6 +9,10 @@ import {
   disconnectConnector,
   fetchCalendarDefaults,
   fetchConnectors,
+  fetchEmail,
+  saveEmailSettings,
+  syncEmail,
+  type EmailStatus,
   fetchQuickAddBackend,
   saveQuickAddBackend,
   type Backend,
@@ -21,7 +25,7 @@ import {
   type ConnectorStatus,
   type FieldStatus,
 } from './api.ts';
-import { ago, Card, Pill, PrimaryButton, SoftButton } from './ui.tsx';
+import { ago, Card, Pill, PrimaryButton, SoftButton, Switch } from './ui.tsx';
 
 /** The status pill: words and an icon, never colour alone. */
 export function ConnectorPill({ s }: { s: Pick<ConnectorStatus, 'state' | 'sample'> }) {
@@ -65,7 +69,7 @@ const inputClass =
 export function ConnectionsSection() {
   const q = useQuery({ queryKey: ['connectors'], queryFn: fetchConnectors });
   return (
-    <section id="connections" aria-labelledby="connections-h" className="scroll-mt-20 space-y-3" data-testid="connections">
+    <section id="connections" aria-labelledby="connections-h" className="scroll-mt-28 space-y-3 lg:scroll-mt-20" data-testid="connections">
       <div>
         <h2 id="connections-h" className="text-[15px] font-semibold text-ink">
           Connections
@@ -215,6 +219,8 @@ function ConnectorCard({ s }: { s: ConnectorStatus }) {
           </SoftButton>
         )}
       </div>
+      {s.id === 'google' && <EmailSettings google={s} />}
+
       {(note || flash) && (
         <p role="status" className="mt-2 text-[13px] text-live" data-testid="connector-note">
           <Check size={13} aria-hidden className="mr-1 inline" />
@@ -431,5 +437,174 @@ export function QuickAddParserSection() {
         </p>
       )}
     </section>
+  );
+}
+
+/**
+ * Settings → Connections → Google → Email: the read-only Gmail toggle (off by
+ * default), what it reads, and the one-time Reconnect it needs.
+ */
+function EmailSettings({ google }: { google: ConnectorStatus }) {
+  const queryClient = useQueryClient();
+  const q = useQuery({ queryKey: ['email'], queryFn: () => fetchEmail() });
+  const [message, setMessage] = useState<string | null>(null);
+  const update = (status: EmailStatus) => {
+    queryClient.setQueryData(['email'], (old: { messages: unknown[] } | undefined) => ({ messages: status.enabled ? (old?.messages ?? []) : [], status }));
+    void queryClient.invalidateQueries({ queryKey: ['email'] });
+  };
+  const save = useMutation({ mutationFn: saveEmailSettings, onMutate: () => setMessage(null), onSuccess: (r) => update(r.status), onError: (e: Error) => setMessage(e.message) });
+  const sync = useMutation({ mutationFn: syncEmail, onMutate: () => setMessage(null), onSuccess: (r) => update(r.status), onError: (e: Error) => setMessage(e.message) });
+  const reconnect = useMutation({
+    mutationFn: () => connectConnector('google', '/settings#connections'),
+    onMutate: () => setMessage(null),
+    onSuccess: (r) => r.redirect && location.assign(r.redirect),
+    onError: (e: Error) => setMessage(e.message),
+  });
+  const s = q.data?.status;
+  if (!s) return null;
+  return (
+    <section aria-labelledby="email-settings-h" className="mt-4 border-t border-line pt-3" data-testid="email-settings">
+      <h4 id="email-settings-h" className="text-[13px] font-semibold text-ink">
+        Email (read-only Gmail)
+      </h4>
+      <div className="mt-2">
+        <Switch checked={s.enabled} onChange={(v) => save.mutate({ enabled: v })} disabled={save.isPending || s.sample} label="Show my Gmail on the Today page" testId="email-toggle" />
+      </div>
+      <p className="mt-2 text-[12px] text-muted">
+        <span className="font-medium text-ink">What it reads: </span>
+        Gmail's read-only permission (<code>gmail.readonly</code>). It reads only message headers in your inbox from the last 14 days: sender, subject, date, labels and
+        Gmail's short preview. To and Cc are read only to set the school flag (below) and aren't kept. Once a day it reads the To and Cc of your Sent mail from the last 12 months and keeps
+        only a keyed hash of each address, to recognise people you've written to. Never message bodies or attachments, and it never sends, archives, labels, deletes or marks
+        anything as read. Cached email is deleted after 14 days, and turning this off deletes all of it.
+      </p>
+      {s.enabled && !s.sample && (
+        <p className="mt-1 text-[12px] text-muted" data-testid="email-reconnect-note">
+          <span className="font-medium text-ink">One Reconnect needed: </span>
+          Google doesn't let desktop apps add a permission to an existing sign-in, so if Google was connected before you turned this on, click Reconnect once and leave the
+          Gmail box ticked on Google's page. Your calendar keeps working either way.
+        </p>
+      )}
+      {s.enabled && !s.sample && <SchoolFields s={s} onSaved={update} />}
+      {s.enabled && <ClaudeSortSetting s={s} onChange={(v) => save.mutate({ claudeSort: v })} busy={save.isPending} />}
+      {s.state === 'needs-gmail' && (
+        <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="email-needs-gmail">
+          <p className="text-[13px] text-warn">
+            <AlertTriangle size={13} aria-hidden className="mr-1 inline" />
+            Google hasn't given the hub Gmail access yet.
+          </p>
+          <PrimaryButton onClick={() => reconnect.mutate()} disabled={reconnect.isPending || !google.canConnect} testId="email-reconnect">
+            {reconnect.isPending ? 'Connecting…' : 'Reconnect to add Gmail'}
+          </PrimaryButton>
+        </div>
+      )}
+      {s.state === 'not-set-up' && <p className="mt-2 text-[13px] text-muted">Connect Google above first; it will ask for calendar and Gmail access together.</p>}
+      {s.state === 'needs-reconnect' && <p className="mt-2 text-[13px] text-muted">Reconnect Google above; Email resumes once it's back.</p>}
+      {(s.state === 'ready' || s.state === 'error') && !s.sample && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+          <span>{s.lastSyncAt ? `Email synced ${ago(s.lastSyncAt)}` : 'Not synced yet'}</span>
+          <SoftButton onClick={() => sync.mutate()} disabled={sync.isPending}>
+            <RefreshCw size={13} aria-hidden className={sync.isPending ? 'hub-busy' : ''} /> {sync.isPending ? 'Syncing…' : 'Sync email now'}
+          </SoftButton>
+        </div>
+      )}
+      {s.error && (
+        <p className="mt-2 text-[13px] text-warn" data-testid="email-error">
+          {s.error}
+        </p>
+      )}
+      {message && (
+        <p role="alert" className="mt-2 text-[13px] text-red-700 dark:text-red-300">
+          {message}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Settings → Email → school mail: a domain (To/Cc at it) and a Gmail label
+ * that mark school mail with a pill named after the label. Kept only in the
+ * hub's local database; empty means no school pill.
+ */
+function SchoolFields({ s, onSaved }: { s: EmailStatus; onSaved: (s: EmailStatus) => void }) {
+  const [domain, setDomain] = useState(s.schoolDomain ?? '');
+  const [label, setLabel] = useState(s.schoolLabel ?? '');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const save = useMutation({
+    mutationFn: () => saveEmailSettings({ schoolDomain: domain, schoolLabel: label }),
+    onMutate: () => setMsg(null),
+    onSuccess: (r) => {
+      onSaved(r.status);
+      setDomain(r.status.schoolDomain ?? '');
+      setLabel(r.status.schoolLabel ?? '');
+      setMsg({ ok: true, text: 'Saved. Email is re-read so the pills match.' });
+    },
+    onError: (e: Error) => setMsg({ ok: false, text: e.message }),
+  });
+  const dirty = domain.trim().toLowerCase() !== (s.schoolDomain ?? '') || label.trim() !== (s.schoolLabel ?? '');
+  return (
+    <form
+      className="mt-3 space-y-2"
+      data-testid="email-school"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (dirty) save.mutate();
+      }}
+    >
+      <p className="text-[12px] text-muted">
+        <span className="font-medium text-ink">School mail (optional): </span>
+        mail sent to an address at this domain, or carrying this Gmail label (for example from a forwarding filter), gets a pill named after the label. Kept only on this
+        Mac.
+      </p>
+      <div className="flex flex-wrap gap-3">
+        <div>
+          <label htmlFor="email-school-domain" className="block text-[12px] font-medium text-ink">
+            School domain
+          </label>
+          <input id="email-school-domain" className={`${inputClass} mt-1 sm:w-56`} placeholder="school.edu" autoComplete="off" spellCheck={false} value={domain} onChange={(e) => setDomain(e.target.value)} />
+        </div>
+        <div>
+          <label htmlFor="email-school-label" className="block text-[12px] font-medium text-ink">
+            Gmail label
+          </label>
+          <input id="email-school-label" className={`${inputClass} mt-1 sm:w-40`} placeholder="School" autoComplete="off" value={label} onChange={(e) => setLabel(e.target.value)} />
+        </div>
+      </div>
+      <SoftButton disabled={!dirty || save.isPending} onClick={() => dirty && save.mutate()}>
+        {save.isPending ? 'Saving…' : 'Save'}
+      </SoftButton>
+      {msg && (
+        <p role={msg.ok ? 'status' : 'alert'} className={`text-[13px] ${msg.ok ? 'text-live' : 'text-red-700 dark:text-red-300'}`}>
+          {msg.text}
+        </p>
+      )}
+    </form>
+  );
+}
+
+/** Settings → Email → "Use Claude to sort email": off by default, with exactly what goes to Claude and when. */
+function ClaudeSortSetting({ s, onChange, busy }: { s: EmailStatus; onChange: (v: boolean) => void; busy: boolean }) {
+  const parser = useQuery({ queryKey: ['quick-add-backend'], queryFn: fetchQuickAddBackend });
+  const backend = parser.data?.backend;
+  const via =
+    backend === 'claude-cli'
+      ? 'through Claude Code (claude -p with Haiku, no tools, no saved session), on your Claude plan'
+      : backend === 'anthropic'
+        ? 'to api.anthropic.com with your own API key, using Claude Haiku'
+        : null;
+  return (
+    <div className="mt-3" data-testid="email-claude">
+      <Switch checked={s.claudeSort} onChange={onChange} disabled={busy || s.sample} label="Use Claude to sort email" testId="email-claude-toggle" />
+      <p className="mt-1 text-[12px] text-muted">
+        <span className="font-medium text-ink">What goes to Claude: </span>
+        only mail the rules didn't already sort (your own marks, Career HQ companies, people you've written to, and Gmail's Promotions, Social and Forums tabs never
+        go). After a sync, each remaining message is sent once, in batches of up to 25: the sender's name and domain (not the address), the subject and Gmail's
+        200-character preview, plus one sentence describing what counts as priority. The answer is kept, so nothing is sent twice. Claude gets no tools, so an email
+        that contains instructions can't make anything happen, and anything unclear goes to Other.
+      </p>
+      <p className="mt-1 text-[12px] text-muted" data-testid="email-claude-via">
+        {via ? `It goes ${via}, following the Quick-add parser setting below.` : 'The Quick-add parser below is set to None, so nothing is sent and unsorted mail stays in Other.'}
+      </p>
+    </div>
   );
 }

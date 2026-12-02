@@ -297,3 +297,39 @@ export const saveQuickAddBackend = (backend: Backend) => hub<{ backend: Backend 
 // Note date suggestions you dismissed, as SHA-256 hashes of the line (the text never leaves the page for this).
 export const fetchNoteDismissals = (slug: string) => hub<string[]>(`/api/projects/${slug}/note-dismissals`);
 export const dismissNoteLine = (slug: string, hash: string) => hub<{ ok: true }>(`/api/projects/${slug}/note-dismissals`, { method: 'POST', body: { hash } });
+
+// Email (read-only Gmail, metadata only).
+export type EmailState = 'off' | 'not-set-up' | 'needs-reconnect' | 'needs-gmail' | 'ready' | 'error';
+export type EmailStatus = {
+  state: EmailState;
+  enabled: boolean;
+  claudeSort: boolean;
+  schoolDomain: string | null;
+  schoolLabel: string | null;
+  lastSyncAt: string | null;
+  error: string | null;
+  canConnect: boolean;
+  sample: boolean;
+};
+export type EmailBucket = 'priority' | 'other' | 'low';
+export type EmailDto = {
+  id: string;
+  from: { name: string | null; address: string };
+  subject: string;
+  snippet: string;
+  receivedAt: string;
+  unread: boolean;
+  category: string | null;
+  school: boolean;
+  link: string;
+  bucket: EmailBucket;
+  reason: string | null;
+  source: 'correction' | 'rule' | 'claude' | null;
+  project: string | null;
+};
+export type EmailAnswer = { status: EmailStatus; messages: EmailDto[] };
+export const fetchEmail = (project?: string) => hub<EmailAnswer>(`/api/email${project ? `?project=${project}` : ''}`);
+export const saveEmailSettings = (patch: { enabled?: boolean; claudeSort?: boolean; schoolDomain?: string; schoolLabel?: string }) => hub<{ status: EmailStatus }>('/api/email/settings', { method: 'PUT', body: patch });
+export const syncEmail = () => hub<{ status: EmailStatus }>('/api/email/sync', { method: 'POST', body: {} });
+export const correctEmail = (body: { messageId: string; verdict: 'priority' | 'not' | 'clear'; scope?: 'sender' | 'domain' }) =>
+  hub<{ changed: number }>('/api/email/corrections', { method: 'POST', body });

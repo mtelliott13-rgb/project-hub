@@ -15,6 +15,10 @@ import { calendarService, type CalendarBackend } from '../src/server/calendar.ts
 import { sampleCalendarBackend } from '../src/server/connectors/google-calendar.ts';
 import { taskService } from '../src/server/tasks.ts';
 import type { Runner } from '../src/server/quick-add.ts';
+import { emailService } from '../src/server/email.ts';
+import type { GmailBackend } from '../src/server/connectors/gmail.ts';
+import type { AppRef } from '../src/server/email-rules.ts';
+import { quickAddBackend } from '../src/server/reminders.ts';
 
 /** The hub's own origin in tests; requests go to full URLs so the Host check sees it. */
 export const HUB = 'http://127.0.0.1:4747';
@@ -35,7 +39,19 @@ export const EXTENSION_ID = 'abcdefghijklmnopabcdefghijklmnop';
  */
 export function testDeps(
   db: Db,
-  opts: { connectors?: Connector[]; fetch?: typeof fetch; calendarBackend?: (registry: ConnectorRegistry) => CalendarBackend; now?: () => Date; quickAddRunner?: Runner } = {},
+  opts: {
+    connectors?: Connector[];
+    fetch?: typeof fetch;
+    calendarBackend?: (registry: ConnectorRegistry) => CalendarBackend;
+    gmailBackend?: (registry: ConnectorRegistry) => GmailBackend;
+    /** Career HQ applications for email sorting. */
+    applications?: () => AppRef[];
+    /** Runs `claude -p` for email sorting (defaults to the quick-add runner, which fails). */
+    sortRunner?: Runner;
+    now?: () => Date;
+    quickAddRunner?: Runner;
+    sample?: boolean;
+  } = {},
 ) {
   // Connectors never reach the network in tests: unless a test passes its own,
   // fetch throws, and secrets live in memory.
@@ -54,6 +70,27 @@ export function testDeps(
   // The calendar defaults to the local stand-in (no requests).
   const calendar = calendarService({ db, backend: opts.calendarBackend?.(connectors) ?? sampleCalendarBackend(), now: opts.now });
   const tasks = taskService(db, opts.now);
+  // Gmail: unless a test passes a backend, every call fails (no network in tests).
+  const noGmail = async (): Promise<never> => {
+    throw new Error('tests never touch the network');
+  };
+  const email = emailService({
+    db,
+    registry: connectors,
+    backend: opts.gmailBackend?.(connectors) ?? { profile: noGmail, labels: noGmail, list: noGmail, get: noGmail, history: noGmail },
+    now: opts.now,
+    sample: opts.sample,
+    applications: opts.applications,
+    sorter: {
+      backend: () => quickAddBackend(db, opts.sample),
+      registry: connectors,
+      run:
+        opts.sortRunner ??
+        (async () => {
+          throw new Error('tests never run claude');
+        }),
+    },
+  });
   const launched: LaunchPlan[] = [];
   // Fake processes for collector tests: port -> listeners.
   const listening = new Map<number, Listener[]>();
@@ -110,6 +147,7 @@ export function testDeps(
     connectors,
     calendar,
     tasks,
+    email,
     deps: {
       store,
       docs,
@@ -133,6 +171,7 @@ export function testDeps(
       connectors,
       calendar,
       tasks,
+      email,
       // Tests never run Claude: the parser's command fails unless a test passes its own.
       quickAddRunner:
         opts.quickAddRunner ??

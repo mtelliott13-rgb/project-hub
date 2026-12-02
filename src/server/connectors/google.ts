@@ -1,4 +1,4 @@
-// Google: one connector for Calendar now and Gmail later. OAuth for installed
+// Google: one connector for Calendar and (optionally) read-only Gmail. OAuth for installed
 // apps, with plain fetch (no googleapis):
 // - Your own Desktop-app client (ID + secret from Settings, typed or read from
 //   the JSON Google Cloud gives you).
@@ -6,6 +6,14 @@
 // - PKCE (S256) and a one-time state value, kept in memory for 10 minutes.
 // - access_type=offline and prompt=consent, so Google always returns a refresh token.
 // The refresh token goes to the Keychain; access tokens stay in memory.
+//
+// Gmail is a separate Email toggle, off by default: only while it's on does
+// Connect ask for gmail.readonly too. Which scopes Google actually granted is
+// read from the token answer (you can untick a box on Google's consent page)
+// and kept as a setting; without Gmail the calendar keeps working and the page
+// says "Reconnect to add Gmail". Installed apps can't add a scope to an
+// existing sign-in (no incremental authorization), so turning Email on means
+// one Reconnect.
 //
 // Apps left in "Testing" on Google's consent screen get refresh tokens that
 // expire after 7 days. Google then answers invalid_grant, which marks the
@@ -17,8 +25,24 @@ export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 export const GOOGLE_REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 export const CALENDAR_API = 'https://www.googleapis.com/calendar/v3';
-/** Only Calendar events for now; Gmail's read-only scope gets added later. */
-export const GOOGLE_SCOPES = ['https://www.googleapis.com/auth/calendar.events'];
+export const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
+/** Read-only Gmail: the hub never sends, archives, labels, deletes or marks mail as read. */
+export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+/** Always asked for and required. */
+export const GOOGLE_SCOPES = [CALENDAR_SCOPE];
+/** Connector settings: the Email toggle and the scopes Google last said it granted. */
+export const EMAIL_ENABLED = 'email-enabled';
+export const GRANTED_SCOPES = 'granted-scopes';
+
+/** What Connect asks for: Calendar, plus Gmail while the Email toggle is on. */
+export const requestedScopes = (emailEnabled: boolean) => (emailEnabled ? [...GOOGLE_SCOPES, GMAIL_SCOPE] : [...GOOGLE_SCOPES]);
+/** The scopes in a token answer's space-separated `scope`. */
+export const grantedScopes = (scope: string | undefined) => (scope ?? '').split(/\s+/).filter(Boolean);
+export const gmailGranted = (ctx: Pick<ConnectorContext, 'getSetting'>) => {
+  const g = ctx.getSetting(GRANTED_SCOPES);
+  return Array.isArray(g) && g.includes(GMAIL_SCOPE);
+};
+export const emailEnabled = (ctx: Pick<ConnectorContext, 'getSetting'>) => ctx.getSetting(EMAIL_ENABLED) === true;
 
 const STATE_TTL_MS = 10 * 60_000;
 const b64url = (b: Buffer) => b.toString('base64url');
@@ -52,7 +76,13 @@ export type GoogleConnector = Connector & {
   api(ctx: ConnectorContext, url: string, init?: RequestInit): Promise<Response>;
 };
 
-export function googleConnector(opts: { onSync?: (ctx: ConnectorContext, g: GoogleConnector) => Promise<{ account?: string | null } | void> } = {}): GoogleConnector {
+export function googleConnector(
+  opts: {
+    onSync?: (ctx: ConnectorContext, g: GoogleConnector) => Promise<{ account?: string | null } | void>;
+    /** After Disconnect forgot the sign-in, e.g. to delete cached email. */
+    onDisconnect?: (ctx: ConnectorContext) => Promise<void> | void;
+  } = {},
+): GoogleConnector {
   const pending = new Map<string, { verifier: string; at: number; returnTo: string }>();
   let access: { token: string; until: number } | null = null;
 
@@ -76,10 +106,10 @@ export function googleConnector(opts: { onSync?: (ctx: ConnectorContext, g: Goog
 
   const g: GoogleConnector = {
     id: 'google',
-    name: 'Google Calendar',
-    description: 'Shows your primary calendar on the Today page and adds the reminders you confirm. Uses your own Google Cloud "Desktop app" client.',
+    name: 'Google',
+    description: 'Google Calendar on the Today page (and the reminders you confirm), plus read-only Gmail if you turn on Email below. Uses your own Google Cloud "Desktop app" client.',
     sends:
-      "Connecting opens Google's sign-in page. After that it reads events on your primary calendar from today through 14 days out (at start, every 10 minutes and on Sync now), and creates or deletes only the events you confirm or undo. It keeps each event's title, times, link and linked project, nothing else.",
+      "Connecting opens Google's sign-in page. After that it reads events on your primary calendar from today through 14 days out (at start, every 10 minutes and on Sync now), and creates or deletes only the events you confirm or undo. It keeps each event's title, times, link and linked project, nothing else. With Email on, it also reads your inbox's message headers (see Email below).",
     fields: [
       {
         key: 'client-id',
@@ -113,7 +143,7 @@ export function googleConnector(opts: { onSync?: (ctx: ConnectorContext, g: Goog
         client_id: id,
         redirect_uri: redirectUri(ctx.origin),
         response_type: 'code',
-        scope: GOOGLE_SCOPES.join(' '),
+        scope: requestedScopes(emailEnabled(ctx)).join(' '),
         access_type: 'offline',
         include_granted_scopes: 'true',
         prompt: 'consent',
@@ -142,11 +172,13 @@ export function googleConnector(opts: { onSync?: (ctx: ConnectorContext, g: Goog
         throw Object.assign(new ConnectorError('token', msg), { returnTo });
       }
       if (!t.refresh_token) throw Object.assign(new ConnectorError('no-refresh', "Google didn't return a refresh token. Connect again."), { returnTo });
-      const granted = (t.scope ?? '').split(' ');
+      const granted = grantedScopes(t.scope);
       if (!GOOGLE_SCOPES.every((s) => granted.includes(s))) {
         throw Object.assign(new ConnectorError('scope', 'Calendar access was not granted. Connect again and tick the calendar box.'), { returnTo });
       }
       await ctx.secrets.set('refresh-token', t.refresh_token);
+      // Gmail is optional: without it the calendar works and Email asks for a Reconnect.
+      ctx.setSetting(GRANTED_SCOPES, granted);
       access = { token: t.access_token, until: ctx.now().getTime() + Math.max(0, (t.expires_in ?? 0) - 60) * 1000 };
       return { account: null, returnTo };
     },
@@ -155,6 +187,8 @@ export function googleConnector(opts: { onSync?: (ctx: ConnectorContext, g: Goog
       const rt = await ctx.secrets.get('refresh-token');
       access = null;
       await ctx.secrets.delete('refresh-token');
+      ctx.setSetting(GRANTED_SCOPES, null);
+      await opts.onDisconnect?.(ctx);
       // Tell Google too, so the token stops working everywhere. Best effort.
       if (rt) await ctx.fetch(GOOGLE_REVOKE_URL, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: rt }).toString(), signal: AbortSignal.timeout(10_000) }).catch(() => {});
     },
@@ -172,6 +206,8 @@ export function googleConnector(opts: { onSync?: (ctx: ConnectorContext, g: Goog
       if (t.error === 'invalid_client') throw new ConnectorError('invalid-client', 'Google rejected the client ID or secret.');
       if (t.status !== 200 || !t.access_token) throw new ConnectorError('token', `Google's token service answered ${t.status}. It will try again at the next sync.`);
       access = { token: t.access_token, until: ctx.now().getTime() + Math.max(0, (t.expires_in ?? 0) - 60) * 1000 };
+      // A refresh answer lists the scopes this token carries; keep the record current.
+      if (t.scope) ctx.setSetting(GRANTED_SCOPES, grantedScopes(t.scope));
       return access.token;
     },
 

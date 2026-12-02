@@ -7,7 +7,8 @@
 // keys, Google API keys, private keys) and email addresses outside the example
 // domains. On your own Mac it also checks for your git email, your home folder
 // path, and, in staged lines only, the names and slugs of your real projects
-// and the titles of your real calendar events and tasks. Those come from
+// and the titles of your real calendar events and tasks, and the subjects and
+// sender names of your synced email; everywhere, the school domain saved on Settings. Those come from
 // ~/.project-hub and git config when it runs, so the script itself holds none of them.
 // Exits 1 if anything is found, printing where (never the matched value in full).
 import { execFileSync } from 'node:child_process';
@@ -92,15 +93,51 @@ export function localPersonal(hubDir = process.env.PROJECT_HUB_DIR ?? path.join(
   const dbFile = path.join(hubDir, 'hub.db');
   if (fs.existsSync(dbFile)) {
     try {
-      for (const table of ['calendar_events', 'tasks']) {
-        const out = execFileSync('sqlite3', ['-readonly', dbFile, `SELECT title FROM ${table}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-        for (const t of out.split('\n')) if (t.trim().length >= 6) stagedOnly.push(t.trim());
-      }
+      for (const table of ['calendar_events', 'tasks']) stagedOnly.push(...column(dbFile, `SELECT title FROM ${table}`));
     } catch {
       // No sqlite3, or the tables don't exist yet.
     }
+    // Your school domain (Settings → Email): it says where you study.
+    try {
+      for (const v of column(dbFile, "SELECT value FROM settings WHERE key = 'email.school-domain'", 1)) {
+        const d = JSON.parse(v);
+        if (typeof d === 'string' && d.length >= 4) everywhere.push(d);
+      }
+    } catch {
+      // Not set.
+    }
+    // Real email: subjects, and sender names. A sender name that's already in
+    // the repo at HEAD (e.g. "GitHub") is public, so only new appearances count.
+    try {
+      stagedOnly.push(...column(dbFile, 'SELECT subject FROM email_messages'));
+      stagedOnly.push(...notAtHead(column(dbFile, 'SELECT DISTINCT from_name FROM email_messages WHERE from_name IS NOT NULL')));
+    } catch {
+      // No email synced (or Email never turned on).
+    }
   }
   return { everywhere, stagedOnly };
+}
+
+/** One column of a read-only query, trimmed, at least 6 characters (shorter ones match too much). */
+function column(dbFile: string, sql: string, min = 6): string[] {
+  const out = execFileSync('sqlite3', ['-readonly', dbFile, sql], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+  return out
+    .split('\n')
+    .map((t) => t.trim())
+    .filter((t) => t.length >= min);
+}
+
+/** The phrases that don't already appear (any case) in a tracked file at HEAD. One `git grep`, patterns on stdin. */
+export function notAtHead(phrases: string[]): string[] {
+  if (phrases.length === 0) return [];
+  let found = '';
+  try {
+    found = execFileSync('git', ['grep', '-I', '-i', '-F', '-o', '-h', '-f', '-', 'HEAD'], { input: phrases.join('\n') + '\n', encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'] });
+  } catch {
+    // Exit 1: none of them appear.
+  }
+  const seen = new Set(found.split('\n').map((l) => l.trim().toLowerCase()));
+  return phrases.filter((p) => !seen.has(p.toLowerCase()));
 }
 
 /** Added lines per staged file, with their line numbers in the new version. */

@@ -13,7 +13,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { like } from 'drizzle-orm';
 import type { Db } from '../src/server/db/index.ts';
-import { calendarEvents, chats, sessions, tasks } from '../src/server/db/schema.ts';
+import { calendarEvents, chats, emailMessages, sessions, tasks } from '../src/server/db/schema.ts';
+import { gmailLink } from '../src/server/email-rules.ts';
+import { setSetting } from '../src/server/settings.ts';
 import { addDays, dateOnly, rfc3339, startOfDay } from '../src/server/calendar.ts';
 
 const MIN = 60_000;
@@ -246,4 +248,74 @@ export function seedToday(db: Db, now = Date.now()) {
         .run();
     });
   });
+}
+
+// Made-up email for the Email card: example domains only, already sorted the
+// way the rules and Claude would sort it (the sample never syncs or calls Claude).
+type SampleMail = {
+  from: [string, string];
+  subject: string;
+  snippet: string;
+  ago: number;
+  unread?: boolean;
+  category?: string;
+  school?: boolean;
+  bucket: 'priority' | 'other' | 'low';
+  reason: string | null;
+  source: 'correction' | 'rule' | 'claude' | null;
+  project?: string;
+};
+const MAIL: SampleMail[] = [
+  { from: ['Riley Chen', 'riley@example-energy.example'], subject: 'Interview availability next week', snippet: 'Thanks for applying to the Data Analyst Intern role. Could you share a few times next Tuesday or Wednesday for a 30-minute call?', ago: 25 * MIN, unread: true, bucket: 'priority', reason: 'Career HQ: Example Energy', source: 'rule', project: 'career-hq' },
+  { from: ['Ada Example', 'ada@friends.example'], subject: 'Dinner Saturday?', snippet: 'We are thinking 7pm at the noodle place. Let me know if that works and whether you want to bring anyone.', ago: 70 * MIN, unread: true, bucket: 'priority', reason: "You've emailed them", source: 'rule' },
+  { from: ['Prof. Lee', 'lee@campus.example'], subject: 'Office hours moved to Thursday', snippet: 'Office hours this week move to Thursday 2-4pm. Bring your validation results if you have them.', ago: 5 * HOUR, unread: true, school: true, bucket: 'priority', reason: 'Claude: personal note from a professor', source: 'claude' },
+  { from: ['Jordan Lee', 'jordan@samplemaps.example'], subject: 'Re: GIS intern application', snippet: 'Your portfolio came through. The team will review applications this week and reach out about next steps.', ago: 3 * HOUR, bucket: 'priority', reason: 'Career HQ: Sample Maps', source: 'rule', project: 'career-hq' },
+  { from: ['Sam Rivera', 'sam@studygroup.example'], subject: "Notes from Tuesday's study group", snippet: 'Attached the summary of what we covered. Next session is Monday in the library.', ago: 26 * HOUR, bucket: 'priority', reason: 'You marked this sender as priority', source: 'correction' },
+  { from: ['Campus Library', 'library@campus.example'], subject: 'Your hold is ready', snippet: 'The book you requested is ready for pickup at the front desk for the next 7 days.', ago: 2 * HOUR, unread: true, school: true, bucket: 'other', reason: 'Claude: automated notice', source: 'claude' },
+  { from: ['Example Bank', 'alerts@bank.example'], subject: 'Your statement is ready', snippet: 'Your monthly statement is now available to view online.', ago: 8 * HOUR, category: 'updates', bucket: 'other', reason: 'Claude: account notification', source: 'claude' },
+  { from: ['Package Tracker', 'updates@shipping.example'], subject: 'Your order has shipped', snippet: 'Your package is on its way and should arrive Thursday.', ago: 28 * HOUR, category: 'updates', bucket: 'other', reason: 'Claude: shipping update', source: 'claude' },
+  { from: ['Placeholder Labs', 'noreply@placeholder-labs.example'], subject: 'We received your application', snippet: 'Thanks for applying. This is an automatic confirmation; no need to reply.', ago: 30 * HOUR, bucket: 'other', reason: 'You marked this sender as not priority', source: 'correction' },
+  { from: ['Meetup Group', 'events@meetup.example'], subject: 'New event near you', snippet: 'A data visualization meetup is happening next week, 10 minutes from you.', ago: 2 * DAY, bucket: 'other', reason: null, source: null },
+  { from: ['Example Store', 'deals@store.example'], subject: 'Weekend sale: 30% off', snippet: 'Everything in the store is 30% off through Sunday.', ago: 4 * HOUR, unread: true, category: 'promotions', bucket: 'low', reason: 'Gmail: Promotions', source: 'rule' },
+  { from: ['Social Network', 'notify@social.example'], subject: 'You have 3 new connection requests', snippet: 'See who wants to connect with you.', ago: 9 * HOUR, category: 'social', bucket: 'low', reason: 'Gmail: Social', source: 'rule' },
+  { from: ['Data Forum', 'digest@forum.example'], subject: 'Weekly digest: 12 new threads', snippet: 'Top threads this week: cleaning messy CSVs, choosing chart colours.', ago: 3 * DAY, category: 'forums', bucket: 'low', reason: 'Gmail: Forums', source: 'rule' },
+];
+
+export function seedEmail(db: Db, now = Date.now()) {
+  db.transaction((tx) => {
+    tx.delete(emailMessages).run();
+    MAIL.forEach((m, i) => {
+      const id = `sample${String(i).padStart(6, '0')}`;
+      tx.insert(emailMessages)
+        .values({
+          id,
+          threadId: id,
+          fromName: m.from[0],
+          fromAddress: m.from[1],
+          fromDomain: m.from[1].split('@')[1],
+          subject: m.subject,
+          snippet: m.snippet,
+          receivedAt: new Date(now - m.ago),
+          unread: !!m.unread,
+          category: m.category ?? 'primary',
+          schoolAddress: !!m.school,
+          schoolLabel: false,
+          // Sample messages don't exist in Gmail; the link opens Gmail, which won't find them.
+          link: gmailLink(id, null),
+          bucket: m.bucket,
+          reason: m.reason,
+          source: m.source,
+          projectSlug: m.project ?? null,
+          claudeBucket: m.source === 'claude' ? m.bucket : null,
+          claudeReason: m.source === 'claude' ? m.reason!.replace(/^Claude: /, '') : null,
+          claudeConfidence: m.source === 'claude' ? 0.9 : null,
+          classifiedAt: m.source === 'claude' ? new Date(now - m.ago) : null,
+          syncedAt: new Date(now),
+        })
+        .run();
+    });
+  });
+  setSetting(db, 'email.school-label', 'Campus');
+  setSetting(db, 'email.school-domain', 'campus.example');
+  setSetting(db, 'email.last-sync-at', new Date(now - 4 * MIN).toISOString());
 }

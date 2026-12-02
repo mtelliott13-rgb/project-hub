@@ -29,6 +29,8 @@ import { addChatRoutes } from './chat-routes.ts';
 import { addConnectorRoutes } from './connectors/routes.ts';
 import { addCalendarRoutes, landingPage } from './calendar-routes.ts';
 import type { CalendarService } from './calendar.ts';
+import type { EmailService } from './email.ts';
+import { addEmailRoutes } from './email-routes.ts';
 import { addTaskRoutes, type TaskService } from './tasks.ts';
 import { addNoteDismissalRoutes, addQuickAddRoutes, addReminderRoutes } from './reminders.ts';
 import { getDefaults, localTimeZone } from './calendar.ts';
@@ -109,6 +111,8 @@ type AppDeps = DocDeps & {
   calendar: CalendarService;
   /** Undated tasks (Today page). */
   tasks: TaskService;
+  /** Read-only Gmail, metadata only (Email). Never exposed through /agent or MCP. */
+  email: EmailService;
   /** Runs `claude -p` for the quick-add parser (tests pass a fake). */
   quickAddRunner: Runner;
   /** Sample data: the quick-add parser defaults to None. */
@@ -261,6 +265,7 @@ export function createApp(deps: AppDeps) {
   addConnectorRoutes(app, deps.connectors, origins);
   addCalendarRoutes(app, { db, calendar: deps.calendar, connectors: deps.connectors, origins });
   addTaskRoutes(app, { tasks: deps.tasks, calendar: deps.calendar, origins });
+  addEmailRoutes(app, { email: deps.email, origins });
   addReminderRoutes(app, { calendar: deps.calendar, tasks: deps.tasks, origins });
   addNoteDismissalRoutes(app, { db, origins });
   addQuickAddRoutes(app, {

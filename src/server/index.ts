@@ -34,7 +34,7 @@ import { monetizeJobs, runMonetize } from './monetize.ts';
 import { macProbe } from './collector.ts';
 import { ghRunner, repoPoller, repoStatus } from './repos.ts';
 import { TOOLKIT_FILE } from './toolkit.ts';
-import { queueCandidates } from './applications.ts';
+import { findQueueFiles, queueCandidates, readQueue } from './applications.ts';
 import { feedCandidates } from './job-feed.ts';
 import { fileWatcher } from './files.ts';
 import { fileInbox } from './links.ts';
@@ -47,9 +47,12 @@ import { connectorRegistry } from './connectors/registry.ts';
 import { anthropicConnector } from './connectors/anthropic.ts';
 import { googleConnector } from './connectors/google.ts';
 import { googleCalendarBackend, sampleCalendarBackend } from './connectors/google-calendar.ts';
+import { googleGmailBackend, sampleGmailBackend } from './connectors/gmail.ts';
+import { emailService, type EmailService } from './email.ts';
 import { calendarService, type CalendarService } from './calendar.ts';
 import { taskService } from './tasks.ts';
 import { execaRunner } from './quick-add.ts';
+import { quickAddBackend } from './reminders.ts';
 import { keychainSecrets, memorySecrets, scrub } from './secrets.ts';
 
 const TITLE_REFRESH_MS = 5 * 60_000;
@@ -183,10 +186,21 @@ function refreshTitleSoon(sessionId: string, cwd: string) {
 // Connectors: all off until connected on Settings → Connections. Secrets live
 // in the Keychain; a sample run (or a non-Mac) keeps them in memory, and its
 // connectors can't reach the network at all.
-// Google's sync is the calendar's: today through 14 days out, at start, every
-// 10 minutes and on Sync now. (`calendar` is set just below.)
+// Google's sync is the calendar's (today through 14 days out), then Email's if
+// it's on and Gmail was granted: at start, every 10 minutes and on Sync now.
+// Email's failures stay on Email and never mark the calendar failed.
+// (`calendar` and `email` are set just below.)
 let calendar: CalendarService;
-const google = googleConnector({ onSync: async () => ({ account: (await calendar.sync()).account }) });
+let email: EmailService;
+const google = googleConnector({
+  onSync: async () => {
+    const { account } = await calendar.sync();
+    await email.sync();
+    return { account };
+  },
+  // Disconnecting Google deletes all cached email data too.
+  onDisconnect: () => email.wipe(),
+});
 const connectors = connectorRegistry({
   db,
   secrets: SAMPLE || process.platform !== 'darwin' ? memorySecrets() : keychainSecrets(),
@@ -205,6 +219,31 @@ calendar = calendarService({
   db,
   backend: SAMPLE ? sampleCalendarBackend() : googleCalendarBackend(connectors, google),
   onChange: () => feed.notify(),
+});
+// Quick-add's and email sorting's `claude -p` runs are left out of the running-sessions poll, like Generate's.
+const claudeRunner = execaRunner(generatePids);
+email = emailService({
+  db,
+  registry: connectors,
+  backend: SAMPLE ? sampleGmailBackend() : googleGmailBackend(connectors, google),
+  sample: SAMPLE,
+  // Career HQ's applications in every active project, for "Career HQ: <company>".
+  applications: () =>
+    listAllProjects(db)
+      .filter((p) => !p.archived)
+      .flatMap((p) =>
+        findQueueFiles(p).flatMap((file) => {
+          try {
+            return readQueue(file).items.map((i) => ({ company: i.company, url: i.url, project: p.slug }));
+          } catch {
+            return [];
+          }
+        }),
+      ),
+  // Only when "Use Claude to sort email" is on; the quick-add parser setting picks Claude Code or the API.
+  sorter: { backend: () => quickAddBackend(db, SAMPLE), registry: connectors, run: claudeRunner },
+  onChange: () => feed.notify(),
+  log: (line) => console.log(`${new Date().toISOString()} ${scrub(line)}`),
 });
 
 const app = createApp({
@@ -231,8 +270,8 @@ const app = createApp({
   connectors,
   calendar,
   tasks: taskService(db, undefined, () => feed.notify()),
-  // Quick-add's `claude -p` runs are left out of the running-sessions poll, like Generate's.
-  quickAddRunner: execaRunner(generatePids),
+  email,
+  quickAddRunner: claudeRunner,
   sample: SAMPLE,
 });
 serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) => {

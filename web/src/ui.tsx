@@ -399,3 +399,23 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
     </div>
   );
 }
+
+/** An on/off switch: a real button with role="switch", labelled by its text, state in words for screen readers. */
+export function Switch({ checked, onChange, label, disabled, testId }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean; testId?: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      data-testid={testId}
+      className="inline-flex items-center gap-2 text-[13px] text-ink disabled:opacity-60"
+    >
+      <span className={`relative inline-block h-5 w-9 shrink-0 rounded-full border transition-colors motion-reduce:transition-none ${checked ? 'border-accent bg-accent' : 'border-control bg-page'}`} aria-hidden>
+        <span className={`absolute top-[2px] h-3.5 w-3.5 rounded-full bg-card shadow transition-[left] motion-reduce:transition-none ${checked ? 'left-[18px]' : 'left-[2px]'}`} />
+      </span>
+      <span>{label}</span>
+    </button>
+  );
+}

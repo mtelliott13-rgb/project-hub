@@ -1,9 +1,11 @@
 // The Today page: welcome banner with a one-line summary, the quick-add bar,
-// then the Agenda and Tasks cards, then "Pick up where you left off" and what's
-// running. Laid out as a grid so later cards (email, portfolio, news) slot in
+// then the Agenda and Email cards, then Tasks, "Pick up where you left off" and
+// what's running. Laid out as a grid so later cards (portfolio, news) slot in
 // as more children of the main or lower row, with no placeholders until then.
 import { useQuery } from '@tanstack/react-query';
-import { fetchCalendar, fetchProjects, fetchTasks, type ProjectDto } from '../api.ts';
+import { fetchCalendar, fetchEmail, fetchProjects, fetchTasks, type ProjectDto } from '../api.ts';
+import { unreadPriority } from '../email/model.ts';
+import { EmailCard } from './EmailCard.tsx';
 import { runningLabel, sessionTag } from '../colors.ts';
 import { PickUp, Welcome } from '../home/HomePage.tsx';
 import { homeStats } from '../home/model.ts';
@@ -20,6 +22,8 @@ export function TodayPage({ run }: { run: Run }) {
   const projects = useQuery({ queryKey: ['projects'], queryFn: fetchProjects });
   const calendar = useQuery({ queryKey: ['calendar'], queryFn: () => fetchCalendar() });
   const tasks = useQuery({ queryKey: ['tasks'], queryFn: () => fetchTasks() });
+  const email = useQuery({ queryKey: ['email'], queryFn: () => fetchEmail() });
+  const emailWorking = email.data && ['ready', 'error'].includes(email.data.status.state);
   const activity = useActivity();
   const now = useNow();
   const active = (projects.data ?? []).filter((p) => !p.archived);
@@ -29,6 +33,7 @@ export function TodayPage({ run }: { run: Run }) {
   const summary = todaySummary({
     eventsToday: calendarShown ? agenda(calendar.data!.events, now).today.length : null,
     openTasks: openTasks(tasks.data ?? []).length,
+    priorityEmails: emailWorking ? unreadPriority(email.data!.messages) : null,
     running: stats.running,
     idle: stats.idle,
   });
@@ -38,12 +43,13 @@ export function TodayPage({ run }: { run: Run }) {
     <div className="space-y-5" data-testid="today-page">
       <Welcome projects={active} stats={stats} run={run} summary={summary} pickUp={false} />
       <QuickAdd projects={active} />
-      {/* Main row: Agenda (two columns wide) and Tasks. Later cards join this grid. */}
+      {/* Main row: Agenda (two columns wide) and Email. Later cards join these grids. */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         <AgendaCard data={calendar.data} projects={active} error={calendar.error} />
-        <TasksCard tasks={tasks.data ?? []} projects={active} calendarReady={calendarReady} />
+        <EmailCard data={email.data} projects={active} error={email.error} />
       </div>
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:grid-cols-3">
+        <TasksCard tasks={tasks.data ?? []} projects={active} calendarReady={calendarReady} />
         <Card className="p-5" data-testid="today-pickup">
           <PickUp projects={active} run={run} />
         </Card>
