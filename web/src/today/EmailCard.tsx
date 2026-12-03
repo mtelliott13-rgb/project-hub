@@ -10,7 +10,7 @@ import { connectConnector, syncEmail, type EmailAnswer, type EmailDto, type Proj
 import { EmailRow } from '../email/EmailRows.tsx';
 import { emailGroups } from '../email/model.ts';
 import { Link } from '../router.tsx';
-import { ago, Card, IconButton, Pill, PrimaryButton } from '../ui.tsx';
+import { ago, Card, IconButton, MAIN_CARD_HEIGHT, Pill, PrimaryButton, ScrollArea } from '../ui.tsx';
 
 /** Priority rows shown before "Show all". */
 const PRIORITY_PREVIEW = 6;
@@ -25,7 +25,7 @@ export function EmailCard({ data, projects, error }: { data: EmailAnswer | undef
   const label = s?.schoolLabel ?? null;
 
   return (
-    <Card as="section" className="flex min-w-0 flex-col p-5" data-testid="email-card" aria-labelledby="email-h">
+    <Card as="section" className={`flex min-w-0 flex-col p-5 ${MAIN_CARD_HEIGHT}`} data-testid="email-card" aria-labelledby="email-h">
       <div className="flex flex-wrap items-center gap-2">
         <Mail size={16} aria-hidden className="text-muted" />
         <h2 id="email-h" className="text-[15px] font-semibold text-ink">
@@ -34,7 +34,6 @@ export function EmailCard({ data, projects, error }: { data: EmailAnswer | undef
         {s && <EmailSyncState s={s} />}
       </div>
       {error && <p className="mt-3 text-[13px] text-red-700 dark:text-red-300">{error.message}</p>}
-      {s && !working && <SetupBox state={s.state} canConnect={s.canConnect} />}
       {s?.state === 'error' && s.error && (
         <p className="mt-3 flex items-start gap-1.5 text-[13px] text-warn" data-testid="email-error">
           <AlertTriangle size={14} aria-hidden className="mt-0.5 shrink-0" />
@@ -45,9 +44,15 @@ export function EmailCard({ data, projects, error }: { data: EmailAnswer | undef
         </p>
       )}
 
+      {s && !working && (
+        <ScrollArea label="Email setup" testId="email-scroll">
+          <SetupBox state={s.state} canConnect={s.canConnect} />
+        </ScrollArea>
+      )}
+
       {working && (
-        <>
-          <h3 className="mt-3 mb-1 text-tiny font-semibold tracking-[0.08em] text-muted uppercase">
+        <ScrollArea label="Email, priority first" testId="email-scroll">
+          <h3 className="mt-2 mb-1 text-tiny font-semibold tracking-[0.08em] text-muted uppercase">
             Priority <span className="font-mono normal-case tracking-normal">({g.priority.length})</span>
           </h3>
           {g.priority.length === 0 ? (
@@ -68,7 +73,7 @@ export function EmailCard({ data, projects, error }: { data: EmailAnswer | undef
           )}
           <Fold title="Other" count={g.other.length} testId="email-other" names={names} messages={g.other} label={label} />
           <Fold title="Show low priority" count={g.low.length} testId="email-low" names={names} messages={g.low} label={label} quiet />
-        </>
+        </ScrollArea>
       )}
     </Card>
   );
@@ -157,7 +162,7 @@ function SetupBox({ state, canConnect }: { state: EmailAnswer['status']['state']
     );
   return (
     <div
-      className={`mt-4 flex flex-col items-start gap-3 rounded-card p-4 ${state === 'needs-gmail' || state === 'needs-reconnect' ? 'bg-warn-bg' : 'border border-dashed border-control'}`}
+      className={`mt-3 flex flex-col items-start gap-3 rounded-card p-4 ${state === 'needs-gmail' || state === 'needs-reconnect' ? 'bg-warn-bg' : 'border border-dashed border-control'}`}
       data-testid="email-setup"
       data-state={state}
       role={state === 'needs-gmail' || state === 'needs-reconnect' ? 'status' : undefined}

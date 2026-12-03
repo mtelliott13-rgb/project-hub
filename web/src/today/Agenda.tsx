@@ -7,7 +7,7 @@ import { AlertTriangle, CalendarDays, ChevronRight, ExternalLink, FlaskConical, 
 import { useEffect, useState } from 'react';
 import { connectConnector, syncGoogle, type CalendarAnswer, type EventDto, type ProjectDto } from '../api.ts';
 import { Link } from '../router.tsx';
-import { ago, Card, IconButton, Pill, PrimaryButton, ProjectChip } from '../ui.tsx';
+import { ago, Card, IconButton, MAIN_CARD_HEIGHT, Pill, PrimaryButton, ProjectChip, ScrollArea } from '../ui.tsx';
 import { agenda, clock, isNow, isPast, nowIndex, timeRange } from './model.ts';
 
 /** The current time, ticking every 30 seconds, so the "now" line moves. */
@@ -29,7 +29,7 @@ export function AgendaCard({ data, projects, error }: { data: CalendarAnswer | u
   const line = nowIndex(today, now);
 
   return (
-    <Card as="section" className="flex min-w-0 flex-col p-5 lg:col-span-2" data-testid="agenda" aria-labelledby="agenda-h">
+    <Card as="section" className={`flex min-w-0 flex-col p-5 lg:col-span-2 ${MAIN_CARD_HEIGHT}`} data-testid="agenda" aria-labelledby="agenda-h">
       <div className="flex flex-wrap items-center gap-2">
         <CalendarDays size={16} aria-hidden className="text-muted" />
         <h2 id="agenda-h" className="text-[15px] font-semibold text-ink">
@@ -51,43 +51,47 @@ export function AgendaCard({ data, projects, error }: { data: CalendarAnswer | u
         </p>
       )}
 
-      {g && !showEvents && (
-        <div className="mt-4 flex flex-col items-start gap-3 rounded-card border border-dashed border-control p-5" data-testid="agenda-connect">
-          <p className="text-[13px] text-muted">Connect your Google Calendar to see today's events here and add reminders from the quick-add bar.</p>
-          <Link
-            to="/settings#connections"
-            className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-accent px-3 text-[13px] font-semibold text-white shadow-glow transition hover:brightness-110"
-            data-testid="connect-google"
-          >
-            <CalendarDays size={14} aria-hidden /> Connect Google Calendar
-          </Link>
-        </div>
-      )}
+      {g && (
+        <ScrollArea label="Agenda, today and the next 7 days" testId="agenda-scroll">
+          {!showEvents && (
+            <div className="mt-3 flex flex-col items-start gap-3 rounded-card border border-dashed border-control p-5" data-testid="agenda-connect">
+              <p className="text-[13px] text-muted">Connect your Google Calendar to see today's events here and add reminders from the quick-add bar.</p>
+              <Link
+                to="/settings#connections"
+                className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-accent px-3 text-[13px] font-semibold text-white shadow-glow transition hover:brightness-110"
+                data-testid="connect-google"
+              >
+                <CalendarDays size={14} aria-hidden /> Connect Google Calendar
+              </Link>
+            </div>
+          )}
 
-      {showEvents && (
-        <>
-          <ol className="mt-3 space-y-1" aria-label="Today's events" data-testid="agenda-today">
-            {today.length === 0 && <li className="py-2 text-[13px] text-muted">Nothing on the calendar today.</li>}
-            {today.map((e, i) => (
-              <li key={e.id} className="contents">
-                {line === i && <NowLine now={now} />}
-                <EventRow e={e} names={names} now={now} />
-              </li>
-            ))}
-            {line === today.length && today.length > 0 && (
-              <li className="contents">
-                <NowLine now={now} />
-              </li>
-            )}
-          </ol>
+          {showEvents && (
+            <>
+              <ol className="mt-2 space-y-1" aria-label="Today's events" data-testid="agenda-today">
+                {today.length === 0 && <li className="py-2 text-[13px] text-muted">Nothing on the calendar today.</li>}
+                {today.map((e, i) => (
+                  <li key={e.id} className="contents">
+                    {line === i && <NowLine now={now} />}
+                    <EventRow e={e} names={names} now={now} />
+                  </li>
+                ))}
+                {line === today.length && today.length > 0 && (
+                  <li className="contents">
+                    <NowLine now={now} />
+                  </li>
+                )}
+              </ol>
 
-          <h3 className="mt-5 mb-1 text-tiny font-semibold tracking-[0.08em] text-muted uppercase">Next 7 days</h3>
-          <ul className="divide-y divide-line" data-testid="agenda-week">
-            {next.map((d) => (
-              <DayGroupRow key={d.key} label={d.label} events={d.events} names={names} now={now} />
-            ))}
-          </ul>
-        </>
+              <h3 className="mt-5 mb-1 text-tiny font-semibold tracking-[0.08em] text-muted uppercase">Next 7 days</h3>
+              <ul className="divide-y divide-line" data-testid="agenda-week">
+                {next.map((d) => (
+                  <DayGroupRow key={d.key} label={d.label} events={d.events} names={names} now={now} />
+                ))}
+              </ul>
+            </>
+          )}
+        </ScrollArea>
       )}
     </Card>
   );
@@ -228,7 +232,7 @@ function DayGroupRow({ label, events, names, now }: { label: string; events: Eve
   return (
     <li data-testid="agenda-day">
       <button type="button" className="flex w-full items-center gap-2 rounded-btn px-1 py-2 text-left hover:bg-soft" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} disabled={events.length === 0}>
-        <ChevronRight size={14} aria-hidden className={`shrink-0 text-muted transition-transform ${open ? 'rotate-90' : ''} ${events.length === 0 ? 'opacity-0' : ''}`} />
+        <ChevronRight size={14} aria-hidden className={`shrink-0 text-muted transition-transform motion-reduce:transition-none ${open ? 'rotate-90' : ''} ${events.length === 0 ? 'opacity-0' : ''}`} />
         <span className="text-[13px] font-medium text-ink">{label}</span>
         <span className="text-[12px] text-muted">{events.length === 0 ? 'Nothing scheduled' : `${events.length} event${events.length === 1 ? '' : 's'}`}</span>
         {!open && events[0] && (
