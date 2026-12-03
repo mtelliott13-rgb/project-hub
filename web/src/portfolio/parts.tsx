@@ -60,8 +60,8 @@ export function Pct({ v, places = 2, className = '' }: { v: number | null | unde
   );
 }
 
-/** "↗ Up 0.64% since yesterday 4:05 PM · +$305.10" (the dollars only while shown). */
-export function ChangeLine({ change, shown, className = '' }: { change: { pct: number | null; amount: number | null; since: string } | null; shown: boolean; className?: string }) {
+/** "↗ Up 0.64% since yesterday 4:05 PM · +$305.10" (gain excluding deposits; the dollars only while shown). */
+export function ChangeLine({ change, shown, className = '' }: { change: { pct: number | null; amount: number | null; since: string; adjusted?: boolean } | null; shown: boolean; className?: string }) {
   if (!change) return <p className={`text-[13px] text-muted ${className}`}>No earlier value yet: the change shows from the next day on.</p>;
   const d = direction(change.pct);
   return (

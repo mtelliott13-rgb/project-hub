@@ -193,7 +193,8 @@ function useWidth<T extends HTMLElement>(fallback: number): [React.RefObject<T |
   return [ref, width];
 }
 
-export type LinePoint = { key: string; y: number; xLabel: string; ariaLabel: string };
+/** faded: drawn as a lighter dashed line from the previous point (an estimate). marker: a small dot for money in or out that day. */
+export type LinePoint = { key: string; y: number; xLabel: string; ariaLabel: string; faded?: boolean; marker?: 'in' | 'out'; markerTitle?: string };
 
 /**
  * A line chart with a y axis, a few x labels, a hover crosshair and points you
@@ -227,6 +228,17 @@ export function LineChart({ points, formatY, label, onActive, height = 240 }: { 
   const x = (i: number) => m.left + (points.length === 1 ? w / 2 : (i / (points.length - 1)) * w);
   const y = (v: number) => m.top + (max === min ? h / 2 : (1 - (v - min) / span) * h);
   const d = points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p.y).toFixed(1)}`).join(' ');
+  // The line in two styles: a segment is faded when it starts at a faded point.
+  const part = (faded: boolean) =>
+    points
+      .map((p, i) => {
+        if (i === 0 || !!points[i - 1].faded !== faded) return '';
+        const startNew = i === 1 || !!points[i - 2].faded !== faded;
+        return `${startNew ? `M${x(i - 1).toFixed(1)} ${y(points[i - 1].y).toFixed(1)} ` : ''}L${x(i).toFixed(1)} ${y(p.y).toFixed(1)}`;
+      })
+      .join(' ');
+  const solid = part(false);
+  const faded = part(true);
   const area = points.length > 1 ? `${d} L${x(points.length - 1).toFixed(1)} ${m.top + h} L${m.left} ${m.top + h} Z` : '';
   // A few date labels, evenly spaced, always ending on the last point.
   const labelEvery = Math.max(1, Math.ceil(points.length / Math.max(2, Math.floor(w / 90))));
@@ -284,7 +296,15 @@ export function LineChart({ points, formatY, label, onActive, height = 240 }: { 
           </text>
         ))}
         {area && <path d={area} fill={`url(#a${id})`} style={{ opacity: mounted ? 1 : 0, transition: 'opacity 0.8s 0.3s' }} aria-hidden />}
-        <path d={d} fill="none" stroke="var(--color-accent)" strokeWidth={2.25} strokeLinejoin="round" strokeLinecap="round" pathLength={1} strokeDasharray={1} strokeDashoffset={mounted ? 0 : 1} style={{ transition: 'stroke-dashoffset 1.1s cubic-bezier(0.3,0.7,0.2,1)' }} aria-hidden />
+        {faded && <path d={faded} fill="none" stroke="var(--color-accent)" strokeOpacity={0.45} strokeWidth={2} strokeDasharray="4 3" strokeLinejoin="round" style={{ opacity: mounted ? 1 : 0, transition: 'opacity 0.8s' }} aria-hidden />}
+        {solid && <path d={solid} fill="none" stroke="var(--color-accent)" strokeWidth={2.25} strokeLinejoin="round" strokeLinecap="round" style={{ opacity: mounted ? 1 : 0, transition: 'opacity 0.8s' }} aria-hidden />}
+        {points.map((p, i) =>
+          p.marker ? (
+            <circle key={`m${p.key}`} cx={x(i)} cy={y(p.y)} r={3.5} fill={p.marker === 'in' ? 'var(--color-live)' : 'var(--color-chart-chats)'} stroke="var(--color-card)" strokeWidth={1.5} aria-hidden>
+              {p.markerTitle && <title>{p.markerTitle}</title>}
+            </circle>
+          ) : null,
+        )}
         {active !== null && points[active] && (
           <g aria-hidden>
             <line x1={x(active)} x2={x(active)} y1={m.top} y2={m.top + h} stroke="var(--color-muted)" strokeWidth={1} strokeDasharray="3 3" />

@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { like } from 'drizzle-orm';
 import type { Db } from '../src/server/db/index.ts';
-import { calendarEvents, chats, emailMessages, portfolioAccounts, portfolioPositions, portfolioPrices, portfolioSnapshots, sessions, tasks } from '../src/server/db/schema.ts';
+import { calendarEvents, chats, emailMessages, portfolioAccounts, portfolioFlows, portfolioPositions, portfolioPrices, portfolioSnapshots, sessions, tasks } from '../src/server/db/schema.ts';
 import { localDate } from '../src/server/portfolio-rules.ts';
 import { gmailLink } from '../src/server/email-rules.ts';
 import { setSetting } from '../src/server/settings.ts';
@@ -339,6 +339,12 @@ const HOLDINGS: SampleHolding[] = [
 const SAMPLE_ACCOUNT = id(9001);
 const SAMPLE_CONNECTION = id(9101);
 const EXTRA_CASH = 412.18;
+/** Made-up money in: two deposits and a dividend, by days ago. */
+const SAMPLE_FLOWS: { day: number; kind: 'deposit' | 'dividend'; amount: number }[] = [
+  { day: 27, kind: 'deposit', amount: 2000 },
+  { day: 12, kind: 'dividend', amount: 38.4 },
+  { day: 8, kind: 'deposit', amount: 1500 },
+];
 
 export function seedPortfolio(db: Db, now = Date.now()) {
   const kinds = { stock: 'stock', etf: 'etf', fund: 'fund' } as const;
@@ -364,15 +370,21 @@ export function seedPortfolio(db: Db, now = Date.now()) {
         tx.insert(portfolioPrices).values({ date: localDate(addDays(today, -day)), symbol: h.symbol, price, takenAt: taken }).run();
       }
     }
+    tx.delete(portfolioFlows).run();
     // 45 days of closing values: a gentle made-up walk that ends at today's total.
+    // Deposits raise the value from their day on (earlier days are lower by them).
+    // The oldest 14 days stand in for SnapTrade's backfilled estimate.
+    const later = (day: number) => SAMPLE_FLOWS.filter((f) => f.kind !== 'dividend' && f.day < day).reduce((n, f) => n + f.amount, 0);
     for (let day = 44; day >= 0; day--) {
       const d = addDays(today, -day);
-      const drift = 1 - day * 0.0021 + Math.sin(day / 3.1) * 0.012 + Math.sin(day / 1.3) * 0.004;
-      const value = day === 0 ? total : day === 1 ? total / 1.0064 : Math.round(total * drift * 100) / 100;
+      const drift = 1 - day * 0.0012 + Math.sin(day / 3.1) * 0.012 + Math.sin(day / 1.3) * 0.004;
+      const value = day === 0 ? total : day === 1 ? total / 1.0064 : Math.round((total * drift - later(day)) * 100) / 100;
       const takenAt = day === 0 ? new Date(now - 6 * MIN) : new Date(d.getTime() + 16 * HOUR + 5 * MIN);
-      tx.insert(portfolioSnapshots).values({ date: localDate(d), accountId: SAMPLE_ACCOUNT, totalValue: value, currency: 'USD', takenAt, source: 'hub' }).run();
+      tx.insert(portfolioSnapshots).values({ date: localDate(d), accountId: SAMPLE_ACCOUNT, totalValue: value, currency: 'USD', takenAt, source: day >= 31 ? 'snaptrade' : 'hub' }).run();
     }
+    SAMPLE_FLOWS.forEach((f, i) => tx.insert(portfolioFlows).values({ accountId: SAMPLE_ACCOUNT, id: `sample-flow-${i}`, date: localDate(addDays(today, -f.day)), kind: f.kind, amount: f.amount, currency: 'USD' }).run());
   });
+  setSetting(db, 'portfolio.flows-at', localDate(today));
   setSetting(db, 'portfolio.connections', [{ id: SAMPLE_CONNECTION, name: 'Sample Brokerage', type: 'read', disabled: false, disabledAt: null, delayed: false }]);
   setSetting(db, 'portfolio.history', null);
 }

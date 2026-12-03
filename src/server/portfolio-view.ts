@@ -6,10 +6,14 @@
 // Percentages stay. The value chart becomes an index (latest = 100), so its
 // shape and percent changes survive without any dollar figure.
 //
+// Gains exclude deposits: the change, the period stats and the time-weighted
+// return take out money moved in or out (SnapTrade's account transactions).
+// No % is given when the starting value is under $50 (MIN_BASE).
+//
 // Pure (type-only imports), so tests build views without a database. It only
 // adds up, sorts and labels what SnapTrade sent: no other prices, no advice.
-import type { PortfolioAccount, PortfolioPosition, PortfolioPrice, PortfolioSnapshot } from './db/schema.ts';
-import { ASSET_LABELS, ASSET_TYPES, changeSince, historySeries, localDate, type AssetType } from './portfolio-rules.ts';
+import type { PortfolioAccount, PortfolioFlow, PortfolioPosition, PortfolioPrice, PortfolioSnapshot } from './db/schema.ts';
+import { ASSET_LABELS, ASSET_TYPES, MIN_BASE, RANGES, changeSince, fromFirstPositive, historySeries, localDate, netFlowsByDate, periodStats, rangeStart, twrIndex, type AssetType, type Range } from './portfolio-rules.ts';
 
 export type HoldingView = {
   key: string;
@@ -40,11 +44,25 @@ export type PortfolioView = {
   total: number | null;
   /** The oldest SnapTrade "data as of" among the accounts shown (ISO). */
   asOf: string | null;
-  /** Change against the last snapshot from before today; the page says "since <time>". */
-  change: { since: string; pct: number | null; amount: number | null } | null;
-  /** Dollars when shown; an index (latest = 100) while hidden. */
-  series: { date: string; v: number }[];
+  /**
+   * Change against the last snapshot from before today, excluding deposits; the
+   * page says "since <time>". pct is null when that snapshot was under $50.
+   */
+  change: { since: string; pct: number | null; amount: number | null; netDeposits: number | null; adjusted: boolean } | null;
+  /**
+   * From the first day worth more than $0. v: dollars when shown, an index
+   * (latest = 100) while hidden. est: SnapTrade's backfilled estimate. ok: the
+   * day's value is at least $50, so a % from it means something. r: the
+   * time-weighted return index (first day = 100), deposits taken out.
+   */
+  series: { date: string; v: number; est: boolean; ok: boolean; r: number }[];
   seriesKind: 'dollars' | 'index';
+  /** Net deposits (+) or withdrawals (−) per day on the chart; amount null while hidden. */
+  flows: { date: string; dir: 'in' | 'out'; amount: number | null }[];
+  /** Whether SnapTrade's transactions have been read yet (until then nothing is taken out). */
+  flowsRead: boolean;
+  /** Per range: value change, net deposits, dividends and gain (dollars, null while hidden) and the time-weighted return. */
+  stats: Partial<Record<Range, { from: string; valueChange: number | null; netDeposits: number | null; dividends: number | null; gain: number | null; twr: number | null }>>;
   /** Top 3 holdings by price move since the last price from before today, largest first. */
   movers: { symbol: string; description: string | null; pct: number; since: string }[];
   holdings: HoldingView[];
@@ -58,6 +76,8 @@ export type ViewInput = {
   positions: PortfolioPosition[];
   snapshots: PortfolioSnapshot[];
   prices: PortfolioPrice[];
+  flows?: PortfolioFlow[];
+  flowsRead?: boolean;
   now: Date;
   reveal: boolean;
   account?: string | null;
@@ -123,18 +143,35 @@ export function buildView(input: ViewInput): PortfolioView {
   const totals = shown.map((a) => a.totalValue);
   const total = totals.length && totals.every((t) => t !== null) ? totals.reduce((s: number, t) => s + (t ?? 0), 0) : null;
   const asOfs = shown.map((a) => a.asOf?.getTime()).filter((t): t is number => typeof t === 'number');
+  const flows = input.flows ?? [];
   const change = changeSince(
     shown.map((a) => ({ id: a.id, totalValue: a.totalValue })),
     input.snapshots,
     today,
+    flows,
   );
 
-  const series = historySeries(input.snapshots, ids);
+  const series = fromFirstPositive(historySeries(input.snapshots, ids));
+  const daily = netFlowsByDate(flows, ids);
+  const index = twrIndex(series, daily);
   const latest = series.at(-1)?.value;
-  const seriesOut =
-    reveal || !latest
-      ? series.map((p) => ({ date: p.date, v: reveal ? round(p.value, 2) : 100 }))
-      : series.map((p) => ({ date: p.date, v: round((p.value / latest) * 100, 4) }));
+  const seriesOut = series.map((p, i) => ({
+    date: p.date,
+    v: reveal ? round(p.value, 2) : latest ? round((p.value / latest) * 100, 4) : 100,
+    est: p.estimated,
+    ok: p.value >= MIN_BASE,
+    r: round(index[i] * 100, 4),
+  }));
+  const first = series[0]?.date;
+  const flowsOut = [...daily.entries()]
+    .filter(([date, amount]) => first !== undefined && date >= first && Math.abs(amount) >= 0.005)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([date, amount]) => ({ date, dir: amount > 0 ? ('in' as const) : ('out' as const), amount: hide(round(amount, 2)) }));
+  const stats: PortfolioView['stats'] = {};
+  for (const r of RANGES) {
+    const st = periodStats(series, index, flows, ids, rangeStart(r, now));
+    if (st) stats[r] = { from: st.from, valueChange: hide(round(st.valueChange, 2)), netDeposits: hide(round(st.netDeposits, 2)), dividends: hide(round(st.dividends, 2)), gain: hide(round(st.gain, 2)), twr: st.twr === null ? null : round(st.twr, 2) };
+  }
 
   const rows = holdingRows(shown, input.positions);
   const rowsTotal = rows.reduce((s, r) => s + (r.value ?? 0), 0);
@@ -167,9 +204,18 @@ export function buildView(input: ViewInput): PortfolioView {
     account,
     total: hide(total === null ? null : round(total, 2)),
     asOf: asOfs.length ? new Date(Math.min(...asOfs)).toISOString() : null,
-    change: change && { since: change.since, pct: change.pct === null ? null : round(change.pct, 2), amount: hide(round(change.amount, 2)) },
+    change: change && {
+      since: change.since,
+      pct: change.pct === null ? null : round(change.pct, 2),
+      amount: hide(round(change.amount, 2)),
+      netDeposits: hide(round(change.netDeposits, 2)),
+      adjusted: Math.abs(change.netDeposits) >= 0.005,
+    },
     series: seriesOut,
     seriesKind: reveal ? 'dollars' : 'index',
+    flows: flowsOut,
+    flowsRead: input.flowsRead ?? false,
+    stats,
     movers: movers(rows, input.prices, today),
     holdings,
     totals: { value: hide(round(rowsTotal, 2)), gain: hide(known.length ? round(gain, 2) : null), gainPct: known.length && cost ? round((gain / cost) * 100, 2) : null },

@@ -45,15 +45,22 @@ export const direction = (v: number | null | undefined): Direction => (!v || Mat
 /** The word that goes with the arrow, so direction never rests on colour alone. */
 export const DIRECTION_WORD: Record<Direction, string> = { up: 'Up', down: 'Down', flat: 'Unchanged' };
 
+/** Why no % is shown: the starting value was under $50 (or $0 or less). */
+export const LOW_BASE_NOTE = 'the starting value was under $50, so a percentage would mislead';
+
 /**
  * "Up 0.64% since yesterday 4:05 PM": the change against the last snapshot
- * from before today. Never "today": SnapTrade gives no previous close.
+ * from before today, deposits and withdrawals taken out. Never "today":
+ * SnapTrade gives no previous close. "—" when that snapshot was under $50.
  */
-export function changeLabel(change: { pct: number | null; since: string } | null, now: Date = new Date()): string {
+export function changeLabel(change: { pct: number | null; since: string; adjusted?: boolean } | null, now: Date = new Date()): string {
   if (!change) return 'No earlier value yet';
+  const when = whenLabel(change.since, now);
+  const note = change.adjusted ? ', deposits excluded' : '';
+  if (change.pct === null) return `— since ${when} (${LOW_BASE_NOTE})`;
   const d = direction(change.pct);
   const amount = d === 'flat' ? '' : ` ${pct(change.pct).replace(/^[+−]/, '')}`;
-  return `${DIRECTION_WORD[d]}${amount} since ${whenLabel(change.since, now)}`;
+  return `${DIRECTION_WORD[d]}${amount} since ${when}${note}`;
 }
 
 /** The banner's summary part: "Portfolio +0.6%", percent only, never dollars. */
@@ -64,24 +71,14 @@ export function bannerPart(change: { pct: number | null } | null | undefined): s
 
 // ---- The value chart ----
 
-export type Range = '1M' | '3M' | 'YTD' | 'All';
-export const RANGES: Range[] = ['1M', '3M', 'YTD', 'All'];
+export { RANGES, rangeStart, type Range } from '../../../src/server/portfolio-rules.ts';
+import { rangeStart, type Range } from '../../../src/server/portfolio-rules.ts';
 type Point = { date: string; v: number };
 
 const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-/** The first date (YYYY-MM-DD) a range covers, or null for All. */
-export function rangeStart(range: Range, now: Date = new Date()): string | null {
-  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (range === '1M') d.setMonth(d.getMonth() - 1);
-  else if (range === '3M') d.setMonth(d.getMonth() - 3);
-  else if (range === 'YTD') d.setMonth(0, 1);
-  else return null;
-  return isoDay(d);
-}
-
 /** The points in a range, and whether the history starts after the range does (for All: under a year of it). */
-export function rangePoints(series: Point[], range: Range, now: Date = new Date()): { points: Point[]; short: boolean; startsOn: string | null } {
+export function rangePoints<P extends Point>(series: P[], range: Range, now: Date = new Date()): { points: P[]; short: boolean; startsOn: string | null } {
   const start = rangeStart(range, now);
   const points = start ? series.filter((p) => p.date >= start) : series;
   const first = series[0]?.date ?? null;

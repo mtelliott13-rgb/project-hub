@@ -11,7 +11,7 @@ import type { PortfolioAccount, PortfolioPosition, PortfolioPrice, PortfolioSnap
 import type { PortfolioStatus } from '../src/server/portfolio.ts';
 import { localDate } from '../src/server/portfolio-rules.ts';
 import { buildView, movers, slices } from '../src/server/portfolio-view.ts';
-import { HIDDEN, bannerPart, changeLabel, money, niceTicks, pct, rangePoints, rangeStart, shortMoney, sortHoldings } from '../web/src/portfolio/model.ts';
+import { HIDDEN, LOW_BASE_NOTE, bannerPart, changeLabel, money, niceTicks, pct, rangePoints, rangeStart, shortMoney, sortHoldings } from '../web/src/portfolio/model.ts';
 import { PortfolioCardView } from '../web/src/portfolio/PortfolioCard.tsx';
 import { PortfolioPageView } from '../web/src/portfolio/PortfolioPage.tsx';
 import { todaySummary } from '../web/src/today/model.ts';
@@ -210,5 +210,45 @@ describe('display rules', () => {
     expect(sortHoldings(rows, 'symbol', 'asc').map((r) => r.symbol)).toEqual(['A', 'B']);
     // Blanks go last either way.
     expect(sortHoldings(rows, 'gainPct', 'asc').map((r) => r.symbol)).toEqual(['A', 'B']);
+  });
+});
+
+describe('estimates, deposits and small starting values on the page', () => {
+  // SnapTrade's estimate: negative before the first deposit, then $20, then a deposit.
+  const est = (n: number, v: number): PortfolioSnapshot => ({ ...snapshot(A1, n, v), source: 'snaptrade' });
+  const snaps = [est(6, -75.31), est(5, -12.5), est(4, 20.02), est(3, 1020.02), snapshot(A1, 2, 1080.4), snapshot(A1, 1, 1100.9), snapshot(A1, 0, 1122.6)];
+  const flows = [{ accountId: A1, id: 'f1', date: day(3), kind: 'deposit' as const, amount: 1000, currency: 'USD' }];
+  const acct = [account(A1, 'Individual', 1122.6, 0)];
+  const lowView = (reveal: boolean) => buildView({ accounts: acct, positions: [], snapshots: snaps, prices: [], flows, flowsRead: true, now: NOW, reveal });
+
+  it('starts the chart at the first positive day and gives no % from a start under $50', () => {
+    const v = lowView(true);
+    expect(v.series[0].date).toBe(day(4));
+    expect(v.series.every((p) => p.v > 0)).toBe(true);
+    expect(v.stats.All!.twr).toBeNull();
+    expect(v.stats['1M']!.twr).toBeNull();
+    const html = render(<PortfolioPageView status={STATUS} view={v} shown toggle={() => {}} account={null} setAccount={() => {}} />);
+    expect(html).toContain(LOW_BASE_NOTE);
+    expect(html).toContain('No return %');
+    // Never the huge nonsense percentage a negative start would give.
+    expect(html).not.toMatch(/[\d,]{4,}\.\d\d%/);
+  });
+
+  it('draws estimated days lighter, labelled "SnapTrade estimate", and marks deposits', () => {
+    const html = render(<PortfolioPageView status={STATUS} view={lowView(false)} shown={false} toggle={() => {}} account={null} setAccount={() => {}} />);
+    expect(html).toContain('SnapTrade estimate');
+    expect(html).toContain('Deposit');
+    expect(html).toContain('stroke-dasharray="4 3"');
+    expect(html).not.toContain('1,000');
+  });
+
+  it('the Today card says the change excludes deposits', () => {
+    const v = lowView(false);
+    expect(v.change?.adjusted).toBe(false);
+    const withDeposit = buildView({ accounts: acct, positions: [], snapshots: snaps, prices: [], flows: [{ ...flows[0], date: day(0) }], flowsRead: true, now: NOW, reveal: false });
+    expect(withDeposit.change).toMatchObject({ adjusted: true, amount: null, netDeposits: null });
+    const html = render(<PortfolioCardView status={STATUS} view={withDeposit} shown={false} toggle={() => {}} />);
+    expect(html).toContain('deposits excluded');
+    expect(changeLabel({ pct: null, since: new Date(2026, 11, 1, 16, 5).toISOString() }, NOW)).toBe(`— since yesterday 4:05 PM (${LOW_BASE_NOTE})`);
   });
 });

@@ -14,6 +14,7 @@ import { MIGRATIONS_DIR } from '../src/server/config.ts';
 import {
   AccountSchema,
   canonicalJson,
+  FLOW_TYPES,
   checkRequest,
   plan,
   PORTAL_PATH,
@@ -26,9 +27,9 @@ import {
   snaptradeConnector,
 } from '../src/server/connectors/snaptrade.ts';
 import { openDb } from '../src/server/db/index.ts';
-import { portfolioAccounts, portfolioMarkers, portfolioPositions, portfolioPrices, portfolioSnapshots, settings } from '../src/server/db/schema.ts';
-import { markerHash } from '../src/server/portfolio.ts';
-import { assetTypeOf, changeSince, defaultAccountName, historySeries, localDate, marketValueOf, portfolioSyncDue } from '../src/server/portfolio-rules.ts';
+import { portfolioAccounts, portfolioFlows, portfolioMarkers, portfolioPositions, portfolioPrices, portfolioSnapshots, settings } from '../src/server/db/schema.ts';
+import { flowRow, markerHash } from '../src/server/portfolio.ts';
+import { assetTypeOf, changeSince, defaultAccountName, fromFirstPositive, historySeries, localDate, marketValueOf, netFlowsByDate, periodStats, portfolioSyncDue, twrIndex } from '../src/server/portfolio-rules.ts';
 import { memorySecrets } from '../src/server/secrets.ts';
 import { setSetting } from '../src/server/settings.ts';
 import { scanText } from '../scripts/check-secrets.ts';
@@ -57,6 +58,16 @@ function fakeSnapTrade() {
     twoAccounts: false,
     failStatus: null as number | null,
     total: 10_000,
+    /** Made-up transactions, newest first, served in pages of `pageSize`. */
+    transactions: [
+      { transaction_id: 'tx-5', type: 'BUY', date: '2026-11-30T00:00:00Z', amount: '-505.00', units: '10', price: '50.5', priced_in: { kind: 'cash', code: 'USD' } },
+      { transaction_id: 'tx-4', type: 'WITHDRAWAL', date: '2026-11-25T00:00:00Z', amount: '-200.00', units: '0', price: null, priced_in: { kind: 'cash', code: 'USD' } },
+      { transaction_id: 'tx-3', type: 'TRANSFER', date: '2026-11-20T00:00:00Z', amount: '0', units: '4', price: '100', priced_in: { kind: 'cash', code: 'USD' } },
+      { transaction_id: 'tx-2', type: 'DIVIDEND', date: '2026-11-15T00:00:00Z', amount: '12.34', units: '0', price: null, priced_in: { kind: 'cash', code: 'USD' } },
+      { transaction_id: null, type: 'CONTRIBUTION', date: '2026-11-10T14:30:00Z', amount: '1000.00', units: '0', price: null, priced_in: { kind: 'cash', code: 'USD' } },
+    ] as Record<string, unknown>[],
+    pageSize: 1000,
+    transactionsFail: false,
     fetch: (async (input: string | URL, init: RequestInit = {}) => {
       const u = new URL(String(input));
       const method = init.method ?? 'GET';
@@ -108,6 +119,11 @@ function fakeSnapTrade() {
         return f.historyEnabled
           ? json({ currency: 'USD', history: [{ date: '2026-11-28', total_value: '9800' }, { date: '2026-11-29', total_value: '9900' }, { date: '2026-12-01', total_value: '1' }] })
           : json({ detail: 'Feature not enabled' }, 403);
+      if (p.endsWith('/transactions')) {
+        if (f.transactionsFail) return json({ detail: 'unavailable' }, 503);
+        const offset = Number(u.searchParams.get('offset') ?? 0);
+        return json({ data: f.transactions.slice(offset, offset + f.pageSize), pagination: { offset, limit: 1000, total: f.transactions.length } });
+      }
       if (p === PORTAL_PATH) return json({ redirectURI: 'https://app.snaptrade.com/connect?token=made-up' });
       return json({ detail: 'not found' }, 404);
     }) as typeof fetch,
@@ -144,6 +160,9 @@ function expectOnlyReads(calls: Call[]) {
     if (c.method === 'GET') {
       expect(READ_PATHS.some((p) => p.re.test(c.path)), c.path).toBe(true);
       expect(c.body).toBeUndefined();
+      // Whatever follows clientId and timestamp passes the path's own parameter list.
+      const extra = [...new URLSearchParams(c.query).entries()].slice(2);
+      expect(requestRefusal('GET', c.path, null, extra), c.query).toBeNull();
     } else {
       expect(c.method).toBe('POST');
       expect(c.path).toBe(PORTAL_PATH);
@@ -151,14 +170,15 @@ function expectOnlyReads(calls: Call[]) {
       expect(b.connectionType).toBe('read');
       expect(Object.keys(b).every((k) => k === 'connectionType' || k === 'reconnect')).toBe(true);
     }
-    expect(c.query).toMatch(/^clientId=[^&]+&timestamp=\d+$/);
+    // Only the transactions path carries anything after clientId and timestamp.
+    expect(c.query).toMatch(c.path.endsWith('/transactions') ? /^clientId=[^&]+&timestamp=\d+&type=[A-Z_%0-9]+&offset=\d+&limit=1000$/ : /^clientId=[^&]+&timestamp=\d+$/);
   }
 }
 
 describe('read-only guard', () => {
   it('allows only GETs on the read list, and the one portal POST with a read-only body', () => {
-    for (const p of [plan.accounts(), plan.connections(), plan.connectionAccounts(CONN), plan.positions(ACCT), plan.balances(ACCT), plan.history(ACCT), plan.portal(), plan.portal(CONN)])
-      expect(requestRefusal(p.method, p.path, p.body)).toBeNull();
+    for (const p of [plan.accounts(), plan.connections(), plan.connectionAccounts(CONN), plan.positions(ACCT), plan.balances(ACCT), plan.history(ACCT), plan.transactions(ACCT), plan.transactions(ACCT, 1000), plan.portal(), plan.portal(CONN)])
+      expect(requestRefusal(p.method, p.path, p.body, p.query)).toBeNull();
     // Trading, quotes, order lookups, refresh, account-changing and user endpoints: all refused, whatever the method.
     const forbidden = [
       '/trade/place',
@@ -167,7 +187,9 @@ describe('read-only guard', () => {
       `/accounts/${ACCT}/trading/cancel`,
       `/accounts/${ACCT}/quotes`,
       `/accounts/${ACCT}/orders/all`,
-      `/accounts/${ACCT}/transactions`,
+      `/accounts/${ACCT}/activities`,
+      '/activities',
+      `/accounts/${ACCT}/transactions/x`,
       `/authorizations/${CONN}/refresh`,
       `/authorizations/${CONN}/disable`,
       `/authorizations/${CONN}`,
@@ -181,6 +203,7 @@ describe('read-only guard', () => {
     ];
     for (const path of forbidden) for (const m of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) expect(requestRefusal(m, path, null), `${m} ${path}`).not.toBeNull();
     for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']) expect(requestRefusal(m, '/accounts/all', null)).not.toBeNull();
+    for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) expect(requestRefusal(m, `/accounts/${ACCT}/transactions`, null), m).not.toBeNull();
     // The portal POST: only connectionType "read", only a UUID reconnect, nothing else.
     expect(requestRefusal('POST', PORTAL_PATH, { connectionType: 'trade' })).not.toBeNull();
     expect(requestRefusal('POST', PORTAL_PATH, { connectionType: 'trade-if-available' })).not.toBeNull();
@@ -251,7 +274,8 @@ describe('request signing', () => {
       const body = c.body ? JSON.parse(c.body) : null;
       const expected = crypto.createHmac('sha256', CONSUMER_KEY).update(signaturePayload(c.path, c.query, body)).digest('base64');
       expect(c.signature).toBe(expected);
-      expect(c.query).toBe(`clientId=${CLIENT_ID}&timestamp=${Math.floor(s.clock.now.getTime() / 1000)}`);
+      const extra = c.path.endsWith('/transactions') ? `&type=${FLOW_TYPES.join('%2C')}&offset=0&limit=1000` : '';
+      expect(c.query).toBe(`clientId=${CLIENT_ID}&timestamp=${Math.floor(s.clock.now.getTime() / 1000)}${extra}`);
     }
   });
 });
@@ -407,7 +431,7 @@ describe('snapshots and change', () => {
       { date: '2026-12-01', accountId: 'a', totalValue: 1010, takenAt: '2026-12-01T15:00:00Z' },
     ];
     const c = changeSince([{ id: 'a', totalValue: 1010 }], snaps, '2026-12-01');
-    expect(c).toEqual({ kind: 'since', since: '2026-11-30T21:05:00.000Z', amount: 10, pct: 1 });
+    expect(c).toEqual({ kind: 'since', since: '2026-11-30T21:05:00.000Z', amount: 10, pct: 1, netDeposits: 0 });
     // First day: nothing to compare with.
     expect(changeSince([{ id: 'a', totalValue: 1010 }], snaps.slice(2), '2026-12-01')).toBeNull();
     // Accounts without a baseline are left out of both sides.
@@ -421,8 +445,8 @@ describe('snapshots and change', () => {
       { date: '2026-11-02', accountId: 'a', totalValue: 110, takenAt: '' },
     ]);
     expect(s).toEqual([
-      { date: '2026-11-01', value: 150 },
-      { date: '2026-11-02', value: 160 },
+      { date: '2026-11-01', value: 150, estimated: false },
+      { date: '2026-11-02', value: 160, estimated: false },
     ]);
   });
 });
@@ -524,6 +548,154 @@ describe('SnapTrade answer formats', () => {
   });
 });
 
+describe('deposits, withdrawals and dividends (account transactions)', () => {
+  const tx = (q: string) => `${SNAPTRADE_ORIGIN}/accounts/${ACCT}/transactions?clientId=X&timestamp=1${q}`;
+
+  it('the guard allows the transactions read only with its exact parameters', () => {
+    const p = plan.transactions(ACCT);
+    expect(p.method).toBe('GET');
+    expect(p.query).toEqual([
+      ['type', 'CONTRIBUTION,WITHDRAWAL,DIVIDEND,TRANSFER,EXTERNAL_ASSET_TRANSFER_IN,EXTERNAL_ASSET_TRANSFER_OUT'],
+      ['offset', '0'],
+      ['limit', '1000'],
+    ]);
+    expect(() => checkRequest('GET', tx('&type=CONTRIBUTION,DIVIDEND&offset=0&limit=1000'), undefined)).not.toThrow();
+    expect(() => checkRequest('GET', tx(''), undefined)).not.toThrow();
+    const refused: [string, string][] = [
+      ['trades in the type list', '&type=BUY'],
+      ['a type outside the list', '&type=CONTRIBUTION,SELL'],
+      ['an unknown type', '&type=ANYTHING'],
+      ['a parameter not on the list', '&startDate=2026-01-01'],
+      ['a limit over 1000', '&limit=1001'],
+      ['a negative offset', '&offset=-1'],
+      ['a non-number offset', '&offset=1e3'],
+      ['out of order', '&limit=1000&offset=0'],
+      ['repeated', '&offset=0&offset=1'],
+      ['userId', '&userId=x'],
+    ];
+    for (const [why, q] of refused) expect(() => checkRequest('GET', tx(q), undefined), why).toThrow(/Refused/);
+    // No other path takes parameters, and nothing else may come first.
+    expect(() => checkRequest('GET', `${SNAPTRADE_ORIGIN}/accounts/all?clientId=X&timestamp=1&offset=0`, undefined)).toThrow(/Refused/);
+    expect(() => checkRequest('GET', `${SNAPTRADE_ORIGIN}/accounts/${ACCT}/transactions?type=DIVIDEND&clientId=X&timestamp=1`, undefined)).toThrow(/Refused/);
+    expect(requestRefusal('POST', PORTAL_PATH, { connectionType: 'read' }, [['offset', '0']])).not.toBeNull();
+    expect(() => plan.transactions('../trade/place')).toThrow();
+  });
+
+  it('reads every page once a day and keeps only kind, date, signed amount and currency', async () => {
+    const s = setup();
+    s.fake.pageSize = 2;
+    await s.connect();
+    const txCalls = s.fake.calls.filter((c) => c.path.endsWith('/transactions'));
+    expect(txCalls.map((c) => new URLSearchParams(c.query).get('offset'))).toEqual(['0', '2', '4']);
+    const rows = s.db.select().from(portfolioFlows).all().sort((a, b) => (a.date < b.date ? -1 : 1));
+    expect(rows.map(({ date, kind, amount }) => ({ date, kind, amount }))).toEqual([
+      { date: '2026-11-10', kind: 'deposit', amount: 1000 },
+      { date: '2026-11-15', kind: 'dividend', amount: 12.34 },
+      { date: '2026-11-20', kind: 'transfer', amount: 400 },
+      { date: '2026-11-25', kind: 'withdrawal', amount: -200 },
+    ]);
+    expect(Object.keys(rows[0]).sort()).toEqual(['accountId', 'amount', 'currency', 'date', 'id', 'kind']);
+    // Same day: not asked again.
+    await s.t.connectors.sync('snaptrade');
+    expect(s.fake.calls.filter((c) => c.path.endsWith('/transactions'))).toHaveLength(3);
+    // A failure the next day keeps yesterday's rows.
+    s.fake.transactionsFail = true;
+    s.clock.now = new Date('2026-12-02T15:00:00Z');
+    await s.t.connectors.sync('snaptrade');
+    expect(s.db.select().from(portfolioFlows).all()).toHaveLength(4);
+    expect((await s.t.connectors.status('snaptrade')).state).toBe('connected');
+  });
+
+  it('maps transaction types to signed flows', () => {
+    const t = (type: string, amount: number | null, units: number | null = 0, price: number | null = null) => flowRow(ACCT, { transaction_id: null, type, date: '2026-11-10T23:00:00Z', amount, units, price, priced_in: null }, 0);
+    expect(t('CONTRIBUTION', 100)).toMatchObject({ kind: 'deposit', amount: 100, date: '2026-11-10', currency: 'USD' });
+    expect(t('WITHDRAWAL', 100)?.amount).toBe(-100);
+    expect(t('EXTERNAL_ASSET_TRANSFER_OUT', 0, 2, 50)?.amount).toBe(-100);
+    expect(t('TRANSFER', 0, -3, 10)?.amount).toBe(-30);
+    expect(t('DIVIDEND', 5)).toMatchObject({ kind: 'dividend', amount: 5 });
+    expect(t('BUY', -100)).toBeNull();
+    expect(t('CONTRIBUTION', 0)).toBeNull();
+    expect(flowRow(ACCT, { transaction_id: null, type: 'CONTRIBUTION', date: null, amount: 1, units: 0, price: null, priced_in: null }, 0)).toBeNull();
+  });
+});
+
+describe('gain excluding deposits', () => {
+  const f = (date: string, amount: number, kind: 'deposit' | 'withdrawal' | 'dividend' = amount >= 0 ? 'deposit' : 'withdrawal') => ({ accountId: 'a', date, kind, amount });
+
+  it('a deposit is not a gain: the time-weighted return ignores it', () => {
+    const series = [
+      { date: '2026-11-01', value: 1000 },
+      { date: '2026-11-02', value: 1100 }, // +10%
+      { date: '2026-11-03', value: 2100 }, // a 1000 deposit, no gain
+      { date: '2026-11-04', value: 2310 }, // +10%
+    ];
+    const flows = [f('2026-11-03', 1000), f('2026-11-02', 7, 'dividend')];
+    const index = twrIndex(series, netFlowsByDate(flows));
+    expect(index[2]).toBeCloseTo(1.1, 10);
+    expect(index[3]).toBeCloseTo(1.21, 10);
+    const st = periodStats(series, index, flows, undefined, '2026-11-01')!;
+    expect(st).toMatchObject({ from: '2026-11-01', valueChange: 1310, netDeposits: 1000, dividends: 7, gain: 310 });
+    expect(st.twr).toBeCloseTo(21, 6);
+    // A flow on the starting day is already in that day's value.
+    expect(periodStats(series, index, flows, undefined, '2026-11-03')!.netDeposits).toBe(0);
+  });
+
+  it('never gives a % from a start of $0 or less, or under $50', () => {
+    const series = fromFirstPositive([
+      { date: '2026-01-01', value: -75 },
+      { date: '2026-01-02', value: 0 },
+      { date: '2026-01-03', value: 20 },
+      { date: '2026-01-04', value: 1020 },
+      { date: '2026-01-05', value: 1122 },
+    ]);
+    expect(series[0].date).toBe('2026-01-03');
+    const flows = [f('2026-01-04', 1000)];
+    const index = twrIndex(series, netFlowsByDate(flows));
+    // From $20: no %. From the first day over $50: +10%.
+    expect(periodStats(series, index, flows, undefined, '2026-01-01')!.twr).toBeNull();
+    expect(periodStats(series, index, flows, undefined, '2026-01-04')!.twr).toBeCloseTo(10, 6);
+    // A day starting under $50 can't blow up the index.
+    expect(index.every((r) => Number.isFinite(r) && r > 0 && r < 2)).toBe(true);
+  });
+
+  it('the "since" change takes out deposits dated after the baseline, and has no % under $50', () => {
+    const snaps = [
+      { date: '2026-11-30', accountId: 'a', totalValue: 1000, takenAt: '2026-11-30T21:05:00Z' },
+      { date: '2026-12-01', accountId: 'a', totalValue: 1600, takenAt: '2026-12-01T15:00:00Z' },
+    ];
+    const c = changeSince([{ id: 'a', totalValue: 1600 }], snaps, '2026-12-01', [f('2026-12-01', 500), f('2026-11-30', 999), f('2026-12-01', 3, 'dividend')]);
+    expect(c).toMatchObject({ amount: 100, netDeposits: 500, pct: 10 });
+    const low = changeSince([{ id: 'a', totalValue: 600 }], [{ ...snaps[0], totalValue: 40 }], '2026-12-01', [f('2026-12-01', 500)]);
+    expect(low).toMatchObject({ amount: 60, pct: null });
+    const negative = changeSince([{ id: 'a', totalValue: 600 }], [{ ...snaps[0], totalValue: -75 }], '2026-12-01');
+    expect(negative?.pct).toBeNull();
+  });
+
+  it('marks SnapTrade-estimated days, and the page view hides flow amounts', async () => {
+    const st = historySeries([
+      { date: '2026-11-01', accountId: 'a', totalValue: 100, takenAt: '', source: 'snaptrade' },
+      { date: '2026-11-02', accountId: 'a', totalValue: 110, takenAt: '', source: 'hub' },
+    ]);
+    expect(st.map((p) => p.estimated)).toEqual([true, false]);
+
+    const s = setup();
+    s.fake.historyEnabled = true;
+    s.fake.transactions = [{ transaction_id: 't1', type: 'CONTRIBUTION', date: '2026-11-29T00:00:00Z', amount: '777.77', units: '0', price: null, priced_in: null }];
+    await s.connect();
+    const hidden = await (await s.app.request(`${HUB}/api/portfolio`, { headers: PAGE_GET })).text();
+    const v = JSON.parse(hidden).view;
+    expect(v.flowsRead).toBe(true);
+    expect(v.flows).toEqual([{ date: '2026-11-29', dir: 'in', amount: null }]);
+    expect(v.series.find((p: { date: string }) => p.date === '2026-11-28').est).toBe(true);
+    expect(v.series.at(-1).est).toBe(false);
+    for (const r of ['1M', '3M', 'YTD', 'All']) for (const k of ['valueChange', 'netDeposits', 'dividends', 'gain']) expect(v.stats[r][k], `${r}.${k}`).toBeNull();
+    expect(hidden).not.toContain('777');
+    const shown = JSON.parse(await (await s.app.request(`${HUB}/api/portfolio?reveal=1`, { headers: PAGE_GET })).text()).view;
+    expect(shown.flows[0].amount).toBe(777.77);
+    expect(shown.stats.All.netDeposits).toBe(777.77);
+  });
+});
+
 describe('privacy mode on the server', () => {
   const get = async (s: ReturnType<typeof setup>, q = '') => {
     const r = await s.app.request(`${HUB}/api/portfolio${q}`, { headers: PAGE_GET });
@@ -594,8 +766,9 @@ describe('disconnect', () => {
     setSetting(s.db, 'portfolio.hide-dollars', false);
     expect(s.db.select().from(portfolioSnapshots).all().length).toBeGreaterThan(0);
     expect(s.db.select().from(portfolioPrices).all().length).toBeGreaterThan(0);
+    expect(s.db.select().from(portfolioFlows).all().length).toBeGreaterThan(0);
     await s.t.connectors.disconnect('snaptrade');
-    for (const table of [portfolioAccounts, portfolioPositions, portfolioSnapshots, portfolioMarkers, portfolioPrices]) expect(s.db.select().from(table).all()).toEqual([]);
+    for (const table of [portfolioAccounts, portfolioPositions, portfolioSnapshots, portfolioMarkers, portfolioPrices, portfolioFlows]) expect(s.db.select().from(table).all()).toEqual([]);
     const keys = s.db.select().from(settings).all().map((r) => r.key);
     expect(keys.filter((k) => k.startsWith('portfolio.'))).toEqual(['portfolio.hide-dollars']);
     for (const k of ['client-id', 'consumer-key', 'scan-key']) expect(await s.t.secrets.has(`snaptrade.${k}`)).toBe(false);

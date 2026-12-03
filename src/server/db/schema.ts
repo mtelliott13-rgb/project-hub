@@ -374,6 +374,28 @@ export const portfolioPrices = sqliteTable(
 
 export type PortfolioPrice = typeof portfolioPrices.$inferSelect;
 
+// Money moving in or out of each account, and dividends, from SnapTrade's
+// account transactions (its daily copy), so gains can exclude deposits. Only
+// the kind, date, signed amount and currency are kept: no descriptions. Replaced
+// per account once a day.
+export const portfolioFlows = sqliteTable(
+  'portfolio_flows',
+  {
+    accountId: text('account_id').notNull(),
+    id: text('id').notNull(),
+    /** YYYY-MM-DD (the transaction's UTC date, as SnapTrade gives it). */
+    date: text('date').notNull(),
+    /** deposit / withdrawal / transfer move money in or out; dividend is income, part of the gain. */
+    kind: text('kind', { enum: ['deposit', 'withdrawal', 'transfer', 'dividend'] }).notNull(),
+    /** Signed: positive into the account, negative out of it. */
+    amount: real('amount').notNull(),
+    currency: text('currency').notNull().default('USD'),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.id] })],
+);
+
+export type PortfolioFlow = typeof portfolioFlows.$inferSelect;
+
 // Fingerprints for check:secrets: a keyed hash (HMAC-SHA-256, key in the
 // Keychain) of each account-number-like value SnapTrade sent (masked number's
 // last 4, the institution's account id). The values themselves are never kept.

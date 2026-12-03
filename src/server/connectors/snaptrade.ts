@@ -5,7 +5,9 @@
 //   `checkRequest` twice: once when planned, and again on the exact method, URL
 //   and body just before fetch. Allowed: GET to the paths in READ_PATHS, and one
 //   POST, /snapTrade/login (the Connection Portal), whose body the builder makes
-//   from `connectionType: "read"` and an optional reconnect id. No order, trade,
+//   from `connectionType: "read"` and an optional reconnect id. Only the
+//   account transactions path takes query parameters (cash-flow types, offset,
+//   limit), each checked against an exact format. No order, trade,
 //   quote or account-changing endpoint is reachable: they aren't in the list.
 // - A Personal key has no userId/userSecret: requests carry clientId and a
 //   timestamp in the query, signed with the consumer key (Request Signatures
@@ -24,26 +26,55 @@ const TIMEOUT_MS = 20_000;
 const UUID_SRC = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 export const UUID = new RegExp(`^${UUID_SRC}$`);
 
-/** The only GET paths the hub may call. Anything else is refused before it's sent. */
-export const READ_PATHS: { name: string; re: RegExp }[] = [
+/**
+ * Transaction types the hub asks for: money moving in or out of an account,
+ * and dividends. Never trades. (SnapTrade's account transactions, the
+ * replacement for the deprecated activities endpoint.)
+ */
+export const FLOW_TYPES = ['CONTRIBUTION', 'WITHDRAWAL', 'DIVIDEND', 'TRANSFER', 'EXTERNAL_ASSET_TRANSFER_IN', 'EXTERNAL_ASSET_TRANSFER_OUT'] as const;
+const FLOW_TYPE_LIST = new RegExp(`^(?:${FLOW_TYPES.join('|')})(?:,(?:${FLOW_TYPES.join('|')}))*$`);
+
+/**
+ * The only GET paths the hub may call, each with the query parameters it may
+ * carry (after clientId and timestamp), in this order, and their exact format.
+ * Anything else is refused before it's sent.
+ */
+export const READ_PATHS: { name: string; re: RegExp; params?: Record<string, RegExp> }[] = [
   { name: 'list accounts', re: /^\/accounts\/all$/ },
   { name: 'list connections', re: /^\/authorizations$/ },
   { name: 'accounts of a connection', re: new RegExp(`^/connections/${UUID_SRC}/accounts$`) },
   { name: 'positions', re: new RegExp(`^/accounts/${UUID_SRC}/positions/all$`) },
   { name: 'balances', re: new RegExp(`^/accounts/${UUID_SRC}/balances$`) },
   { name: 'account value history', re: new RegExp(`^/accounts/${UUID_SRC}/balanceHistory$`) },
+  {
+    name: 'account transactions (deposits, withdrawals, dividends)',
+    re: new RegExp(`^/accounts/${UUID_SRC}/transactions$`),
+    params: { type: FLOW_TYPE_LIST, offset: /^(?:0|[1-9]\d{0,5})$/, limit: /^(?:[1-9]\d{0,2}|1000)$/ },
+  },
 ];
 /** The one non-GET: a Connection Portal link, for adding or fixing a read-only connection. */
 export const PORTAL_PATH = '/snapTrade/login';
 
-export type PlannedRequest = { method: 'GET' | 'POST'; path: string; body: Record<string, string> | null };
+export type PlannedRequest = { method: 'GET' | 'POST'; path: string; body: Record<string, string> | null; query?: [string, string][] };
 
-/** Why this request may not be sent, or null if it may. */
-export function requestRefusal(method: string, path: string, body: unknown): string | null {
+/** Why this request may not be sent, or null if it may. `query` is what follows clientId and timestamp. */
+export function requestRefusal(method: string, path: string, body: unknown, query: [string, string][] = []): string | null {
   if (method === 'GET') {
     if (body !== null && body !== undefined) return 'GET with a body';
-    return READ_PATHS.some((p) => p.re.test(path)) ? null : `GET ${path} is not on the read-only list`;
+    const allowed = READ_PATHS.find((p) => p.re.test(path));
+    if (!allowed) return `GET ${path} is not on the read-only list`;
+    const order = Object.keys(allowed.params ?? {});
+    let last = -1;
+    for (const [k, v] of query) {
+      const at = order.indexOf(k);
+      if (at < 0) return `query parameter ${k} is not allowed on ${allowed.name}`;
+      if (at <= last) return 'query parameters out of order or repeated';
+      if (!allowed.params![k].test(v)) return `query parameter ${k} has an unexpected value`;
+      last = at;
+    }
+    return null;
   }
+  if (query.length) return 'query parameters on a non-GET request';
   if (method === 'POST' && path === PORTAL_PATH) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return 'portal request without its body';
     const b = body as Record<string, unknown>;
@@ -68,8 +99,9 @@ export function checkRequest(method: string, url: string, bodyText: string | und
     return refuse('bad URL');
   }
   if (u.origin !== SNAPTRADE_ORIGIN || u.username || u.password || u.hash) refuse('not api.snaptrade.com');
-  const keys = [...u.searchParams.keys()];
-  if (keys.length !== 2 || keys[0] !== 'clientId' || keys[1] !== 'timestamp') refuse('unexpected query');
+  const entries = [...u.searchParams.entries()];
+  if (entries.length < 2 || entries[0][0] !== 'clientId' || entries[1][0] !== 'timestamp') refuse('unexpected query');
+  const extra = entries.slice(2);
   let body: unknown = null;
   if (bodyText !== undefined) {
     try {
@@ -78,7 +110,7 @@ export function checkRequest(method: string, url: string, bodyText: string | und
       refuse('body is not JSON');
     }
   }
-  const why = requestRefusal(method, u.pathname, body);
+  const why = requestRefusal(method, u.pathname, body, extra);
   if (why) refuse(why);
 }
 
@@ -119,6 +151,17 @@ export const plan = {
   positions: (accountId: string): PlannedRequest => ({ method: 'GET', path: `/accounts/${uuid(accountId, 'account')}/positions/all`, body: null }),
   balances: (accountId: string): PlannedRequest => ({ method: 'GET', path: `/accounts/${uuid(accountId, 'account')}/balances`, body: null }),
   history: (accountId: string): PlannedRequest => ({ method: 'GET', path: `/accounts/${uuid(accountId, 'account')}/balanceHistory`, body: null }),
+  /** Deposits, withdrawals, transfers and dividends, newest first, one page of up to 1000. */
+  transactions: (accountId: string, offset = 0): PlannedRequest => ({
+    method: 'GET',
+    path: `/accounts/${uuid(accountId, 'account')}/transactions`,
+    body: null,
+    query: [
+      ['type', FLOW_TYPES.join(',')],
+      ['offset', String(offset)],
+      ['limit', '1000'],
+    ],
+  }),
   portal: (reconnect?: string): PlannedRequest => ({
     method: 'POST',
     path: PORTAL_PATH,
@@ -198,6 +241,24 @@ export type SnapPositions = z.infer<typeof PositionsSchema>;
 export const BalancesSchema = z.array(z.object({ currency: z.object({ code: z.string().nullish() }).nullish(), cash: num }));
 export const HistorySchema = z.object({ history: z.array(z.object({ date: z.string(), total_value: num })).nullish(), currency: z.string().nullish() });
 
+export const TransactionsSchema = z.object({
+  data: z.array(
+    z.object({
+      transaction_id: optional(z.string()),
+      type: z.string(),
+      date: optional(z.string()),
+      amount: num,
+      price: num,
+      units: num,
+      priced_in: optional(z.object({ kind: z.string().nullish(), code: z.string().nullish() })),
+    }),
+  ),
+  pagination: optional(z.object({ offset: num, limit: num, total: num })),
+});
+export type SnapTransaction = z.infer<typeof TransactionsSchema>['data'][number];
+/** At most this many pages of 1000 per account (a long history is still read in one sync). */
+const MAX_TRANSACTION_PAGES = 20;
+
 /** The feature isn't turned on for this key (SnapTrade answers 403), e.g. account value history. */
 export class NotEnabled extends ConnectorError {
   constructor() {
@@ -212,12 +273,12 @@ export type SnapClient = ReturnType<typeof snaptradeClient>;
 /** Sends planned requests, signed, after checking them again. Secrets come from the Keychain per call. */
 export function snaptradeClient(ctx: Pick<ConnectorContext, 'secrets' | 'fetch' | 'now'>) {
   async function send(req: PlannedRequest): Promise<unknown> {
-    const why = requestRefusal(req.method, req.path, req.body);
+    const why = requestRefusal(req.method, req.path, req.body, req.query ?? []);
     if (why) throw new ConnectorError('refused', `Refused a SnapTrade request (${why}).`);
     const clientId = await ctx.secrets.get('client-id');
     const consumerKey = await ctx.secrets.get('consumer-key');
     if (!clientId || !consumerKey) throw new ConnectorError('not-ready', 'Save the client ID and consumer key first.');
-    const query = new URLSearchParams({ clientId, timestamp: String(Math.floor(ctx.now().getTime() / 1000)) }).toString();
+    const query = new URLSearchParams([['clientId', clientId], ['timestamp', String(Math.floor(ctx.now().getTime() / 1000))], ...(req.query ?? [])]).toString();
     const url = `${SNAPTRADE_ORIGIN}${req.path}?${query}`;
     const bodyText = req.body ? JSON.stringify(req.body) : undefined;
     // Checked again on exactly what goes out.
@@ -259,6 +320,17 @@ export function snaptradeClient(ctx: Pick<ConnectorContext, 'secrets' | 'fetch' 
     },
     async history(accountId: string) {
       return parse(HistorySchema, await send(plan.history(accountId)), 'value history');
+    },
+    /** Deposits, withdrawals, transfers and dividends (SnapTrade's daily copy), every page. */
+    async transactions(accountId: string): Promise<SnapTransaction[]> {
+      const out: SnapTransaction[] = [];
+      for (let page = 0; page < MAX_TRANSACTION_PAGES; page++) {
+        const r = parse(TransactionsSchema, await send(plan.transactions(accountId, out.length)), 'transactions');
+        out.push(...r.data);
+        const total = r.pagination?.total ?? null;
+        if (r.data.length === 0 || total === null || out.length >= total) break;
+      }
+      return out;
     },
     /** A Connection Portal link (expires in 5 minutes), always for a read-only connection. */
     async portalUrl(reconnect?: string): Promise<string> {

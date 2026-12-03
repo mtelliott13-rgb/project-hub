@@ -9,7 +9,7 @@ import type { HoldingView, PortfolioStatus, PortfolioView } from '../api.ts';
 import { Donut, LineChart, Swatch, type LinePoint } from '../charts.tsx';
 import { PROJECT_PALETTE } from '../colors.ts';
 import { ago, Card } from '../ui.tsx';
-import { HIDDEN, RANGES, asOfLabel, dayLabel, money, pct, rangePoints, rangeStart, shortMoney, sortHoldings, type Range, type SortKey } from './model.ts';
+import { HIDDEN, LOW_BASE_NOTE, RANGES, asOfLabel, dayLabel, money, pct, rangePoints, rangeStart, shortMoney, sortHoldings, type Range, type SortKey } from './model.ts';
 import { ChangeLine, EyeButton, Money, Pct, SyncButton, usePortfolio, useSyncPortfolio } from './parts.tsx';
 import { brokerName } from './PortfolioSettings.tsx';
 import { PortfolioCardView } from './PortfolioCard.tsx';
@@ -24,6 +24,7 @@ type ViewProps = { status: PortfolioStatus | undefined; view: PortfolioView | nu
 
 export function PortfolioPageView({ status: s, view, shown, toggle, account, setAccount, error }: ViewProps) {
   const [message, setMessage] = useState<string | null>(null);
+  const [range, setRange] = useState<Range>('3M');
   const sync = useSyncPortfolio(setMessage);
   const live = !!s && !s.sample && ['ready', 'needs-fixing', 'error'].includes(s.state);
   const hasData = !!view && view.accounts.length > 0;
@@ -69,6 +70,7 @@ export function PortfolioPageView({ status: s, view, shown, toggle, account, set
             {message}
           </p>
         )}
+        <PeriodRow view={view} range={range} />
         {view.accounts.length > 1 && (
           <div className="mt-4 flex flex-wrap gap-1.5" role="group" aria-label="Account">
             {[{ id: null as string | null, name: 'All accounts' }, ...view.accounts].map((a) => (
@@ -81,11 +83,11 @@ export function PortfolioPageView({ status: s, view, shown, toggle, account, set
       </Card>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <ValueCard view={view} shown={shown} />
+        <ValueCard view={view} shown={shown} range={range} setRange={setRange} />
         <AllocationCard view={view} />
       </div>
       <HoldingsCard view={view} shown={shown} />
-      <p className="text-[12px] text-muted">Read-only: the hub shows what SnapTrade reports and never places or suggests trades. Changes are measured against the hub's last snapshot from before today.</p>
+      <p className="text-[12px] text-muted">Read-only: the hub shows what SnapTrade reports and never places or suggests trades. Changes are measured against the hub's last snapshot from before today, with deposits and withdrawals taken out.</p>
     </div>
   );
 }
@@ -103,26 +105,85 @@ function Toggle({ on, onClick, children }: { on: boolean; onClick: () => void; c
   );
 }
 
+// ---- Gain excluding deposits, for the chosen range ----
+
+function Stat({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[11px] font-medium text-muted">{label}</p>
+      <p className="mt-0.5 text-[15px] font-semibold text-ink" data-testid={testId}>
+        {children}
+      </p>
+    </div>
+  );
+}
+
+/** Value change, net deposits, and the gain excluding deposits ($ and time-weighted %), for the chart's range. */
+function PeriodRow({ view, range }: { view: PortfolioView; range: Range }) {
+  const st = view.stats[range];
+  if (!st) return null;
+  return (
+    <section className="mt-4 border-t border-line pt-3" aria-label={`${range} summary`} data-testid="portfolio-period">
+      <p className="text-tiny font-semibold tracking-[0.08em] text-muted uppercase">
+        {range} <span className="font-normal tracking-normal normal-case">· since {dayLabel(st.from)}</span>
+      </p>
+      <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
+        <Stat label="Value change">
+          <Money v={st.valueChange} signed />
+        </Stat>
+        <Stat label="Net deposits">
+          <Money v={st.netDeposits} signed />
+        </Stat>
+        <Stat label="Gain excluding deposits">
+          <Money v={st.gain} signed />
+        </Stat>
+        <Stat label="Time-weighted return" testId="portfolio-twr">
+          {st.twr === null ? <span className="text-muted">—</span> : <Pct v={st.twr} />}
+        </Stat>
+      </div>
+      <p className="mt-2 text-[12px] text-muted">
+        {st.twr === null && `No return %: on ${dayLabel(st.from)} ${LOW_BASE_NOTE}. `}
+        {!view.flowsRead && "Deposits haven't been read from SnapTrade yet, so for now they count as gains. "}
+        {st.dividends !== null && st.dividends > 0.005 && `Includes ${money(st.dividends)} in dividends. `}
+        Deposits come from SnapTrade's daily copy, so one made today may count as a gain until tomorrow.
+      </p>
+    </section>
+  );
+}
+
 // ---- Value over time ----
 
-function ValueCard({ view, shown }: { view: PortfolioView; shown: boolean }) {
-  const [range, setRange] = useState<Range>('3M');
+function ValueCard({ view, shown, range, setRange }: { view: PortfolioView; shown: boolean; range: Range; setRange: (r: Range) => void }) {
   const [active, setActive] = useState<number | null>(null);
   const { points, short, startsOn } = rangePoints(view.series, range);
-  const base = points[0]?.v;
-  // Shown: dollars on the axis. Hidden: the series is an index, so the axis is % since the range's first day.
+  const base = points[0];
+  // Returns are time-weighted (deposits taken out) and only from a start of $50 or more.
+  const rebase = base?.ok ? base : points.find((p) => p.ok);
+  const twrSince = (p: (typeof points)[number]) => (base?.ok ? (p.r / base.r - 1) * 100 : null);
+  // Shown: dollars on the axis. Hidden: the time-weighted return since the first day of $50 or more in the range.
   const index = view.seriesKind === 'index';
-  const yOf = (v: number) => (index ? (base ? (v / base - 1) * 100 : 0) : v);
-  const changeOf = (v: number) => (base ? (v / base - 1) * 100 : null);
-  const from = points[0] ? dayLabel(points[0].date) : '';
-  const linePoints: LinePoint[] = points.map((p) => ({
-    key: p.date,
-    y: yOf(p.v),
-    xLabel: dayLabel(p.date),
-    ariaLabel: `${dayLabel(p.date)}: ${index ? 'amount hidden' : money(p.v)}, ${pct(changeOf(p.v))} since ${from}`,
-  }));
+  const yOf = (p: (typeof points)[number]) => (index ? (rebase ? (p.r / rebase.r - 1) * 100 : 0) : p.v);
+  const flowOn = new Map(view.flows.map((f) => [f.date, f]));
+  const from = base ? dayLabel(base.date) : '';
+  const flowText = (f: PortfolioView['flows'][number]) => `${f.dir === 'in' ? 'Deposit' : 'Withdrawal'}${f.amount === null ? '' : ` ${money(Math.abs(f.amount))}`}`;
+  const linePoints: LinePoint[] = points.map((p) => {
+    const f = flowOn.get(p.date);
+    const ret = twrSince(p);
+    return {
+      key: p.date,
+      y: yOf(p),
+      xLabel: dayLabel(p.date),
+      faded: p.est,
+      marker: f?.dir,
+      markerTitle: f && `${dayLabel(p.date)}: ${flowText(f)}`,
+      ariaLabel: `${dayLabel(p.date)}: ${index ? 'amount hidden' : money(p.v)}, return ${ret === null ? '—' : pct(ret)} since ${from}${p.est ? ', SnapTrade estimate' : ''}${f ? `, ${flowText(f)}` : ''}`,
+    };
+  });
   const at = points[active ?? points.length - 1];
+  const atFlow = at && flowOn.get(at.date);
   const start = rangeStart(range);
+  const hasEst = points.some((p) => p.est);
+  const hasFlows = points.some((p) => flowOn.has(p.date));
 
   return (
     <Card as="section" className="min-w-0 p-5 lg:col-span-2" aria-labelledby="value-h" data-testid="portfolio-value">
@@ -143,11 +204,13 @@ function ValueCard({ view, shown }: { view: PortfolioView; shown: boolean }) {
         <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-[13px]" data-testid="value-readout">
           <span className="font-medium text-ink">{dayLabel(at.date)}</span>
           <span className="text-ink">{index ? HIDDEN : money(at.v)}</span>
+          {at.est && <span className="text-muted">(SnapTrade estimate)</span>}
           {points.length > 1 && (
             <span className="flex items-center gap-1 text-muted">
-              <Pct v={changeOf(at.v)} /> since {from}
+              Return {twrSince(at) === null ? <span title={LOW_BASE_NOTE}>—</span> : <Pct v={twrSince(at)} />} since {from}
             </span>
           )}
+          {atFlow && <span className={atFlow.dir === 'in' ? 'text-live' : 'text-muted'}>· {flowText(atFlow)}</span>}
         </p>
       )}
       <div className="mt-2">
@@ -162,13 +225,48 @@ function ValueCard({ view, shown }: { view: PortfolioView; shown: boolean }) {
           <p className="py-10 text-center text-[13px] text-muted">The line starts after a second day of snapshots.</p>
         )}
       </div>
+      {(hasEst || hasFlows) && points.length > 1 && (
+        <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-muted" aria-label="Chart key" data-testid="chart-key">
+          <li className="flex items-center gap-1.5">
+            <svg width="18" height="6" aria-hidden>
+              <line x1="0" x2="18" y1="3" y2="3" stroke="var(--color-accent)" strokeWidth="2.25" />
+            </svg>
+            Hub snapshots
+          </li>
+          {hasEst && (
+            <li className="flex items-center gap-1.5">
+              <svg width="18" height="6" aria-hidden>
+                <line x1="0" x2="18" y1="3" y2="3" stroke="var(--color-accent)" strokeOpacity="0.45" strokeWidth="2" strokeDasharray="4 3" />
+              </svg>
+              SnapTrade estimate
+            </li>
+          )}
+          {hasFlows && (
+            <li className="flex items-center gap-1.5">
+              <span aria-hidden className="inline-block size-2 rounded-full bg-live" />
+              Deposit
+            </li>
+          )}
+          {view.flows.some((f) => f.dir === 'out') && (
+            <li className="flex items-center gap-1.5">
+              <span aria-hidden className="inline-block size-2 rounded-full" style={{ background: 'var(--color-chart-chats)' }} />
+              Withdrawal
+            </li>
+          )}
+        </ul>
+      )}
+      {base && !base.ok && points.length > 1 && (
+        <p className="mt-1 text-[12px] text-muted" data-testid="low-base">
+          No return % since {from}: {LOW_BASE_NOTE}.{index && rebase ? ` The axis starts its % on ${dayLabel(rebase.date)}, the first day over $50.` : ''}
+        </p>
+      )}
       {short && startsOn && (
         <p className="mt-1 text-[12px] text-muted" data-testid="history-starts">
           History starts {dayLabel(startsOn)}
           {start && points.length > 0 ? `, so this range is shorter than ${range}` : ''}.
         </p>
       )}
-      {!shown && <p className="mt-1 text-[12px] text-muted">Dollar amounts are hidden: the axis shows % since the range's first day.</p>}
+      {!shown && <p className="mt-1 text-[12px] text-muted">Dollar amounts are hidden: the axis shows the time-weighted return.</p>}
     </Card>
   );
 }

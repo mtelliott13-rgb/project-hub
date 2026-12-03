@@ -19,11 +19,11 @@
 import crypto from 'node:crypto';
 import { eq, lt, notInArray } from 'drizzle-orm';
 import type { Db } from './db/index.ts';
-import { portfolioAccounts, portfolioMarkers, portfolioPositions, portfolioPrices, portfolioSnapshots, type PortfolioAccount } from './db/schema.ts';
+import { portfolioAccounts, portfolioFlows, portfolioMarkers, portfolioPositions, portfolioPrices, portfolioSnapshots, type PortfolioAccount } from './db/schema.ts';
 import { buildView, type PortfolioView } from './portfolio-view.ts';
 import type { ConnectorRegistry } from './connectors/registry.ts';
 import { AuthRejected, ConnectorError, type ConnectorContext } from './connectors/types.ts';
-import { NotEnabled, SCAN_KEY, snaptradeClient, type SnapAccount, type SnapClient, type SnapPositions } from './connectors/snaptrade.ts';
+import { NotEnabled, SCAN_KEY, snaptradeClient, type SnapAccount, type SnapClient, type SnapPositions, type SnapTransaction } from './connectors/snaptrade.ts';
 import { getSetting, setSetting } from './settings.ts';
 import { assetTypeOf, defaultAccountName, localDate, marketValueOf, type AssetType } from './portfolio-rules.ts';
 
@@ -36,9 +36,10 @@ const S = {
   history: 'portfolio.history',
   historyAt: 'portfolio.history-at',
   hideDollars: 'portfolio.hide-dollars',
+  flowsAt: 'portfolio.flows-at',
 } as const;
 /** Bookkeeping deleted with the data. ("Hide dollar amounts by default" is a preference and stays.) */
-const DATA_SETTINGS = [S.connections, S.history, S.historyAt];
+const DATA_SETTINGS = [S.connections, S.history, S.historyAt, S.flowsAt];
 
 /** A connection as stored (settings) and shown (without its id). */
 type StoredConnection = { id: string; name: string; type: string | null; disabled: boolean; disabledAt: string | null; delayed: boolean };
@@ -217,6 +218,7 @@ export function portfolioService(deps: PortfolioDeps) {
       }
     });
     await backfill(client, fetched.map((f) => f.account.id), today);
+    await readFlows(client, fetched.map((f) => f.account.id), today);
     onChange();
     const n = fetched.length;
     return { account: `${n} account${n === 1 ? '' : 's'} found` };
@@ -249,6 +251,28 @@ export function portfolioService(deps: PortfolioDeps) {
     set(S.historyAt, today);
   }
 
+  /**
+   * Deposits, withdrawals, transfers and dividends, once a day (SnapTrade's copy
+   * refreshes daily), replacing each account's rows. A failure keeps the old
+   * rows and tries again at the next sync.
+   */
+  async function readFlows(client: SnapClient, accountIds: string[], today: string) {
+    if (get(S.flowsAt) === today || accountIds.length === 0) return;
+    try {
+      for (const id of accountIds) {
+        const rows = (await client.transactions(id)).map((t, i) => flowRow(id, t, i)).filter((r): r is NonNullable<typeof r> => r !== null);
+        db.transaction((tx) => {
+          tx.delete(portfolioFlows).where(eq(portfolioFlows.accountId, id)).run();
+          for (const r of rows) tx.insert(portfolioFlows).values(r).onConflictDoNothing().run();
+        });
+      }
+      set(S.flowsAt, today);
+    } catch (e) {
+      if (e instanceof AuthRejected) throw e;
+      log(`Portfolio: deposits not read (${e instanceof ConnectorError ? e.message : 'unexpected error'})`);
+    }
+  }
+
   /** Deletes every portfolio table and the bookkeeping (Disconnect). */
   function wipe() {
     db.transaction((tx) => {
@@ -257,6 +281,7 @@ export function portfolioService(deps: PortfolioDeps) {
       tx.delete(portfolioSnapshots).run();
       tx.delete(portfolioMarkers).run();
       tx.delete(portfolioPrices).run();
+      tx.delete(portfolioFlows).run();
     });
     for (const k of DATA_SETTINGS) set(k, null);
     onChange();
@@ -306,6 +331,8 @@ export function portfolioService(deps: PortfolioDeps) {
       positions: db.select().from(portfolioPositions).all(),
       snapshots: db.select().from(portfolioSnapshots).all(),
       prices: db.select().from(portfolioPrices).all(),
+      flows: db.select().from(portfolioFlows).all(),
+      flowsRead: get(S.flowsAt) !== null && get(S.flowsAt) !== undefined,
       now: now(),
       reveal: opts.reveal,
       account: opts.account ?? null,
@@ -325,4 +352,21 @@ export function normalizeToken(v: string): string {
 /** The keyed hash check:secrets compares with (HMAC-SHA-256, hex). */
 export function markerHash(key: Buffer, value: string): string {
   return crypto.createHmac('sha256', key).update(normalizeToken(value)).digest('hex');
+}
+
+/**
+ * One SnapTrade transaction as a stored flow, or null if it isn't one. Signed:
+ * positive into the account. Only kind, date, amount and currency are kept.
+ */
+export function flowRow(accountId: string, t: SnapTransaction, index: number) {
+  const kind = ({ CONTRIBUTION: 'deposit', WITHDRAWAL: 'withdrawal', DIVIDEND: 'dividend', TRANSFER: 'transfer', EXTERNAL_ASSET_TRANSFER_IN: 'transfer', EXTERNAL_ASSET_TRANSFER_OUT: 'transfer' } as const)[t.type as 'CONTRIBUTION'];
+  const date = t.date?.slice(0, 10);
+  if (!kind || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  // An asset transfer may carry its value only as units × price.
+  let amount = t.amount && t.amount !== 0 ? t.amount : t.units !== null && t.price !== null ? t.units * t.price : null;
+  if (amount === null || !Number.isFinite(amount) || amount === 0) return null;
+  if (t.type === 'WITHDRAWAL' || t.type === 'EXTERNAL_ASSET_TRANSFER_OUT') amount = -Math.abs(amount);
+  if (t.type === 'CONTRIBUTION' || t.type === 'EXTERNAL_ASSET_TRANSFER_IN' || t.type === 'DIVIDEND') amount = Math.abs(amount);
+  const id = t.transaction_id?.slice(0, 80) || crypto.createHash('sha256').update(`${t.type}|${date}|${amount}|${index}`).digest('hex').slice(0, 32);
+  return { accountId, id, date, kind, amount, currency: t.priced_in?.code ?? 'USD' };
 }
