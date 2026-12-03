@@ -49,6 +49,9 @@ import { googleConnector } from './connectors/google.ts';
 import { googleCalendarBackend, sampleCalendarBackend } from './connectors/google-calendar.ts';
 import { googleGmailBackend, sampleGmailBackend } from './connectors/gmail.ts';
 import { emailService, type EmailService } from './email.ts';
+import { snaptradeConnector } from './connectors/snaptrade.ts';
+import { portfolioService, type PortfolioService } from './portfolio.ts';
+import { portfolioSyncDue } from './portfolio-rules.ts';
 import { calendarService, type CalendarService } from './calendar.ts';
 import { taskService } from './tasks.ts';
 import { execaRunner } from './quick-add.ts';
@@ -201,10 +204,18 @@ const google = googleConnector({
   // Disconnecting Google deletes all cached email data too.
   onDisconnect: () => email.wipe(),
 });
+// Portfolio: read-only SnapTrade, at start, hourly in US market hours plus once
+// after the close, and on Sync now. Disconnecting deletes all portfolio data.
+let portfolio: PortfolioService;
+const snaptrade = snaptradeConnector({
+  onSync: (client, ctx) => portfolio.syncWith(client, ctx),
+  onDisconnect: () => portfolio.wipe(),
+  scheduledSyncDue: portfolioSyncDue,
+});
 const connectors = connectorRegistry({
   db,
   secrets: SAMPLE || process.platform !== 'darwin' ? memorySecrets() : keychainSecrets(),
-  connectors: [google, anthropicConnector],
+  connectors: [google, snaptrade, anthropicConnector],
   origin: HUB_ORIGINS[0],
   fetch: SAMPLE
     ? async () => {
@@ -246,6 +257,14 @@ email = emailService({
   log: (line) => console.log(`${new Date().toISOString()} ${scrub(line)}`),
 });
 
+portfolio = portfolioService({
+  db,
+  registry: connectors,
+  sample: SAMPLE,
+  onChange: () => feed.notify(),
+  log: (line) => console.log(`${new Date().toISOString()} ${scrub(line)}`),
+});
+
 const app = createApp({
   db,
   webDir: WEB_DIST_DIR,
@@ -271,6 +290,7 @@ const app = createApp({
   calendar,
   tasks: taskService(db, undefined, () => feed.notify()),
   email,
+  portfolio,
   quickAddRunner: claudeRunner,
   sample: SAMPLE,
 });

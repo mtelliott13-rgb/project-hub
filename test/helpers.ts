@@ -19,6 +19,7 @@ import { emailService } from '../src/server/email.ts';
 import type { GmailBackend } from '../src/server/connectors/gmail.ts';
 import type { AppRef } from '../src/server/email-rules.ts';
 import { quickAddBackend } from '../src/server/reminders.ts';
+import { portfolioService } from '../src/server/portfolio.ts';
 
 /** The hub's own origin in tests; requests go to full URLs so the Host check sees it. */
 export const HUB = 'http://127.0.0.1:4747';
@@ -61,6 +62,7 @@ export function testDeps(
     secrets,
     connectors: opts.connectors ?? [],
     origin: HUB,
+    now: opts.now,
     fetch:
       opts.fetch ??
       (async () => {
@@ -91,6 +93,8 @@ export function testDeps(
         }),
     },
   });
+  // The portfolio: SnapTrade calls go through `fetch` above (which throws unless a test passes one).
+  const portfolio = portfolioService({ db, registry: connectors, now: opts.now, sample: opts.sample });
   const launched: LaunchPlan[] = [];
   // Fake processes for collector tests: port -> listeners.
   const listening = new Map<number, Listener[]>();
@@ -148,6 +152,7 @@ export function testDeps(
     calendar,
     tasks,
     email,
+    portfolio,
     deps: {
       store,
       docs,
@@ -172,6 +177,7 @@ export function testDeps(
       calendar,
       tasks,
       email,
+      portfolio,
       // Tests never run Claude: the parser's command fails unless a test passes its own.
       quickAddRunner:
         opts.quickAddRunner ??

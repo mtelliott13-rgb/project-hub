@@ -8,14 +8,20 @@
 // domains. On your own Mac it also checks for your git email, your home folder
 // path, and, in staged lines only, the names and slugs of your real projects
 // and the titles of your real calendar events and tasks, and the subjects and
-// sender names of your synced email; everywhere, the school domain saved on Settings. Those come from
-// ~/.project-hub and git config when it runs, so the script itself holds none of them.
+// sender names of your synced email; everywhere, the school domain saved on Settings. Portfolio:
+// your SnapTrade account and connection ids everywhere, your account names in staged lines (not
+// generic types like "Individual"), and account-number-like strings that match the keyed hashes
+// of the numbers SnapTrade sent (the numbers themselves are never stored). Ticker symbols are
+// public and aren't flagged. Those come from ~/.project-hub, the Keychain and git config when
+// it runs, so the script itself holds none of them.
 // Exits 1 if anything is found, printing where (never the matched value in full).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SECRET_PATTERNS } from '../src/server/secrets.ts';
+import { markerHash, normalizeToken } from '../src/server/portfolio.ts';
+import { GENERIC_ACCOUNT_NAMES } from '../src/server/portfolio-rules.ts';
 
 export type Finding = { file: string; line: number; what: string };
 
@@ -32,7 +38,24 @@ export type Personal = {
   everywhere: string[];
   /** Phrases checked only in staged lines (real project names, event and task titles). */
   stagedOnly: string[];
+  /** Keyed hashes of the account-number values SnapTrade sent (portfolio_markers), with their key. */
+  markers?: { key: Buffer; last4: Set<string>; full: Set<string> };
 };
+
+/** Tokens that could be an account number: 6+ letters/digits with at least 4 digits. */
+const ACCOUNT_TOKEN = /[A-Za-z0-9][A-Za-z0-9-]{5,}/g;
+/** A masked number's last 4: "****1234", "x1234", "…1234", "ending in 1234". */
+const LAST4 = /(?:[*xX•#…]+|ending in\s*|last 4:?\s*)(\d{4})(?!\d)/g;
+
+function accountNumberFindings(line: string, m: NonNullable<Personal['markers']>): string[] {
+  const out: string[] = [];
+  for (const t of line.matchAll(ACCOUNT_TOKEN)) {
+    const n = normalizeToken(t[0]);
+    if (n.length >= 6 && (n.match(/\d/g)?.length ?? 0) >= 4 && m.full.has(markerHash(m.key, n))) out.push(mask(t[0]));
+  }
+  for (const t of line.matchAll(LAST4)) if (m.last4.has(markerHash(m.key, t[1]))) out.push('…' + t[0].slice(-2));
+  return out;
+}
 
 const mask = (s: string) => (s.length <= 8 ? s.slice(0, 2) + '…' : s.slice(0, 6) + '…');
 
@@ -52,6 +75,7 @@ export function scanText(file: string, text: string, personal: Personal, staged:
     }
     const lower = line.toLowerCase();
     for (const p of personal.everywhere) if (p && lower.includes(p.toLowerCase())) out.push({ file, line: n, what: `personal data (${mask(p)})` });
+    if (personal.markers) for (const v of accountNumberFindings(line, personal.markers)) out.push({ file, line: n, what: `looks like your real account number (${v})` });
     if (staged) {
       for (const p of personal.stagedOnly) {
         const re = new RegExp(`(^|[^a-z0-9])${p.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`);
@@ -91,6 +115,7 @@ export function localPersonal(hubDir = process.env.PROJECT_HUB_DIR ?? path.join(
   }
   // Real event and task titles from the hub's database, if it has them.
   const dbFile = path.join(hubDir, 'hub.db');
+  let markers: Personal['markers'];
   if (fs.existsSync(dbFile)) {
     try {
       for (const table of ['calendar_events', 'tasks']) stagedOnly.push(...column(dbFile, `SELECT title FROM ${table}`));
@@ -114,8 +139,47 @@ export function localPersonal(hubDir = process.env.PROJECT_HUB_DIR ?? path.join(
     } catch {
       // No email synced (or Email never turned on).
     }
+    // Portfolio: SnapTrade account and connection ids (everywhere), your account
+    // names (staged lines; generic types like "Individual" are skipped).
+    try {
+      everywhere.push(...column(dbFile, 'SELECT id FROM portfolio_accounts UNION SELECT account_id FROM portfolio_snapshots UNION SELECT connection_id FROM portfolio_accounts WHERE connection_id IS NOT NULL', 8));
+      for (const v of column(dbFile, "SELECT value FROM settings WHERE key = 'portfolio.connections'", 1)) {
+        const list = JSON.parse(v);
+        if (Array.isArray(list)) for (const c of list) if (typeof c?.id === 'string' && c.id.length >= 8) everywhere.push(c.id);
+      }
+      const generic = new Set(GENERIC_ACCOUNT_NAMES);
+      stagedOnly.push(...column(dbFile, 'SELECT custom_name FROM portfolio_accounts WHERE custom_name IS NOT NULL UNION SELECT name FROM portfolio_accounts', 4).filter((n) => !generic.has(n.toLowerCase())));
+    } catch {
+      // No portfolio synced.
+    }
+    markers = portfolioMarkers(dbFile);
   }
-  return { everywhere, stagedOnly };
+  return { everywhere, stagedOnly, ...(markers && { markers }) };
+}
+
+/** The account-number fingerprints and their key (Keychain), if the portfolio was ever synced on this Mac. */
+function portfolioMarkers(dbFile: string): Personal['markers'] {
+  let rows: string[];
+  try {
+    rows = column(dbFile, "SELECT kind || ':' || hash FROM portfolio_markers", 1);
+  } catch {
+    return undefined;
+  }
+  if (rows.length === 0 || process.platform !== 'darwin') return undefined;
+  let hex = '';
+  try {
+    hex = execFileSync('/usr/bin/security', ['find-generic-password', '-s', 'project-hub', '-a', 'snaptrade.scan-key', '-w'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return undefined;
+  }
+  if (!/^[0-9a-f]{64}$/.test(hex)) return undefined;
+  const last4 = new Set<string>();
+  const full = new Set<string>();
+  for (const r of rows) {
+    const [kind, hash] = r.split(':');
+    (kind === 'last4' ? last4 : full).add(hash);
+  }
+  return { key: Buffer.from(hex, 'hex'), last4, full };
 }
 
 /** One column of a read-only query, trimmed, at least 6 characters (shorter ones match too much). */
