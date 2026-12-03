@@ -224,7 +224,7 @@ For each later phase: "Do Phase N from SPEC.md, same rules." With Codex the spec
 
 ## Today page and connectors (added November 2026)
 
-The first step toward a personal dashboard: a **Today** page with Google Calendar and quick-add reminders, built on a connector foundation that later connectors reuse (Gmail through the same Google connector, below; a Fidelity portfolio through SnapTrade, news).
+The first step toward a personal dashboard: a **Today** page with Google Calendar and quick-add reminders, built on a connector foundation that later connectors reuse (Gmail through the same Google connector, and a Fidelity portfolio through SnapTrade, both below; news).
 
 | Part | What it does |
 | --- | --- |
@@ -256,6 +256,22 @@ Step 2 of the personal dashboard: read-only Gmail through the same Google connec
 | Corrections | Each row's menu: Mark as priority / Not priority, then Just this sender / Whole domain (refused for free mail and the school domain), or Clear my mark. That sender's mail re-sorts at once. |
 | Today page | Email card beside the Agenda: Priority (unread first, then newest) with sender, subject, snippet, time-ago, reason chip, school pill and project chip; Other folded with a count; Low behind "Show low priority (N)". One clear button per setup state. The banner counts unread priority mail. Career HQ's project page has a collapsed Email section. |
 | Privacy | Email is never exposed through MCP or `/agent` (tested). Turning Email off or disconnecting Google deletes every email table, the bookkeeping and the hash key. `check:secrets` compares staged lines with real synced subjects and sender names, and flags the saved school domain everywhere. Samples and tests use made-up mail at example domains only. |
+
+## Portfolio (added December 2026)
+
+Step 3 of the personal dashboard: a read-only view of my Fidelity account through a SnapTrade Personal key, as a card on Today and a Portfolio page. No AI and no advice: nothing about the portfolio goes to Claude, and the hub never suggests buying or selling.
+
+| Part | What it does |
+| --- | --- |
+| Access | SnapTrade Personal key (client ID and consumer key, both secret, in the Keychain). Requests carry `clientId` and `timestamp` and are signed with HMAC-SHA-256 of the canonical `{content, path, query}` (Node's crypto, no SDK). Personal keys have no userId/userSecret. |
+| Read-only, in code | One request builder (`plan`) and a check run twice, at planning and on the exact URL and body before `fetch`: GET only to the read list (connections, a connection's accounts, `accounts/all`, positions, balances, account value history, account transactions), and one POST, the Connection Portal, whose body is `connectionType: "read"` plus an optional reconnect id from the hub's own list. Only the transactions read takes query parameters: `type` (contributions, withdrawals, dividends, transfers; never trades), `offset`, `limit`, in that order and format. The refresh endpoint is never called. Tests fail on any other method, path or parameter. |
+| Sync | At start, hourly on weekdays 9:30 AM–4:00 PM Eastern plus once from 4:05 PM, and on Sync now. Connections (a disabled one means "needs fixing"), each connection's investment accounts, their positions and balances. Value history (a free beta add-on; 403 means off) and transactions once a day. A rejected key stops all requests until replaced; other failures keep the last data. |
+| Stored | `portfolio_accounts` (named by type, renamable; no account numbers), `portfolio_positions`, `portfolio_snapshots` (one per account per day, overwritten during the day; SnapTrade's backfill marked as an estimate), `portfolio_prices` (each holding's price per day, 14 days, for movers), `portfolio_flows` (kind, date, signed amount, currency, estimate flag; no descriptions), `portfolio_markers` (keyed hashes of account-number-like values, for `check:secrets`). Disconnect deletes all of them, the bookkeeping and the keys. |
+| Change and returns | SnapTrade gives no previous close, so the change is against the hub's last snapshot from before today and says "since <time>", never "today". Deposits, withdrawals and transfers are taken out (dividends stay in the gain). Share transfers are valued at the transfer date's price when SnapTrade gives it; otherwise marked as an estimate. The Portfolio page shows, per range, value change, net deposits, gain excluding deposits and the time-weighted return. No % when the starting value is under $50. |
+| Privacy mode | On by default. While hidden, the server leaves every dollar amount and quantity out of `GET /api/portfolio` (and the chart becomes a time-weighted return index); the page shows $•••••. The eye button asks for `?reveal=1`; revealing lasts until hidden or a reload. Percentages stay. The banner shows "Portfolio +x%" only. |
+| Today card | Full width under Agenda and Email: total, change with an arrow and words, a 30-day sparkline, top 3 movers since the last price from before today, "Fidelity data as of …", one clear button for each problem (set up, reconnect in SnapTrade, fix the key, try again), Open portfolio. |
+| Portfolio page | `/portfolio`, from the card and ⌘K. Header with total, change, data time, eye button, Sync now and the range's stats; value over time (1M / 3M / YTD / All, hover crosshair, points reachable by keyboard, estimate days lighter, deposits as dots, "History starts …"); allocation donut by holding (top 8 plus Other) or by type; sortable holdings table with totals (gain/loss only when the average cost is known); account filter when there's more than one account. |
+| Privacy | Never exposed through MCP or `/agent` (tested). Never in fixtures: tests and `pnpm sample` use made-up holdings with fictional tickers. `check:secrets` flags real SnapTrade account and connection ids, custom account names, and account-number-like strings matching the stored hashes. |
 
 ## Before you start
 

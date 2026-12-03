@@ -75,8 +75,8 @@ It runs on your own Mac, listens only on `127.0.0.1`, and keeps its data in
 
 - **Today** (the page it opens on; Settings can switch to Projects): my Google
   Calendar for today with a "now" line and the next 7 days, priority email,
-  undated tasks with "Add date" to make one an event, what to pick up, and
-  what's running. Each project page has an Upcoming section with its own events
+  my portfolio, undated tasks with "Add date" to make one an event, what to
+  pick up, and what's running. Each project page has an Upcoming section with its own events
   and tasks.
 - **Email** (read-only Gmail): priority mail at the top of Today. Replies from
   companies in my Career HQ applications and people I've written to come
@@ -85,6 +85,12 @@ It runs on your own Mac, listens only on `127.0.0.1`, and keeps its data in
   there ("Career HQ: Acme", "You've emailed them"), and a menu marks a sender
   or whole domain as priority or not. Career HQ's project page lists the mail
   linked to its applications.
+- **Portfolio** (read-only, my Fidelity account through SnapTrade): a card on
+  Today with the total, the change since the last snapshot from before today
+  (deposits taken out), a sparkline and the top movers, and a Portfolio page
+  with value over time, allocation and a sortable holdings table. Dollar
+  amounts are hidden until I click the eye button. It only shows what
+  SnapTrade reports and never suggests buying or selling anything.
 - **Projects** defined in `~/.project-hub/projects.yaml` (folders, repos, GitHub
   names, keywords). You can edit them from the page, and the page keeps your
   comments and layout. Hand edits show up live.
@@ -129,8 +135,8 @@ It runs on your own Mac, listens only on `127.0.0.1`, and keeps its data in
   Writes and launches also must come from the hub's own origin. Claude Code
   hooks, the Chrome extension and the MCP server each have their own separate
   credential.
-- **Secrets in the Keychain.** Google sign-in tokens, the Google client secret
-  and the Anthropic API key are stored in the macOS Keychain (service
+- **Secrets in the Keychain.** Google sign-in tokens, the Google client secret,
+  the SnapTrade client ID and consumer key, and the Anthropic API key are stored in the macOS Keychain (service
   `project-hub`). They are never written to SQLite, `~/.project-hub/`, logs,
   error messages or any answer to the page, which only ever sees "connected" or
   "not set up". They never go on a command line either: the hub sends them to
@@ -161,6 +167,14 @@ It runs on your own Mac, listens only on `127.0.0.1`, and keeps its data in
   never `full` or `raw`, never attachments; a test fails if any request asks
   for more. Email never goes through MCP or `/agent` (also tested), and email
   text is shown as plain text only.
+- **The portfolio is read-only, hidden by default, and stays on the page.**
+  Read-only is enforced in code: every SnapTrade request is built in one place
+  and checked again just before it's sent, against a short list of read
+  endpoints (see below). No trading, order, quote or account-changing endpoint
+  can be reached; tests fail if any other method, path or parameter is tried.
+  Dollar amounts are left out of the page's data until you reveal them, so a
+  screenshot or screen share can't show them. Nothing about the portfolio goes
+  to Claude, MCP or `/agent` (tested). Account numbers are never stored.
 
 ## Built with AI-assisted development
 
@@ -181,7 +195,8 @@ I built this with Claude Code, spec first:
 `sample-data/` is modeled on my own projects (Career HQ, Market Data Pipeline, a land
 cover change detection class project, and Project Hub itself), but all of its
 content is made up: notes, ideas, toolkit checklists, files and a fake Career HQ
-application queue and job feed. It shows every section without your own data.
+application queue and job feed, and a portfolio with fictional tickers. It
+shows every section without your own data.
 It runs on port 4748 and doesn't touch `~/.project-hub/` or read your Claude
 Code sessions. Instead, each run adds made-up sessions (two live, one idle for
 days), chats and a small git repo with uncommitted changes, all timed relative
@@ -204,6 +219,9 @@ Then open:
 - <http://127.0.0.1:4748/>: Today, with made-up events, email and tasks (no
   Google connection; nothing leaves your Mac). Opening a sample email goes to
   Gmail, which won't find it.
+- <http://127.0.0.1:4748/portfolio>: a made-up portfolio with fictional
+  tickers, 45 days of history (the oldest drawn as a SnapTrade estimate) and
+  two deposits. Dollar amounts start hidden; click the eye to show them.
 - <http://127.0.0.1:4748/projects>: the project cards
 - <http://127.0.0.1:4748/p/career-hq>: Applications, Job feed and Email
 - <http://127.0.0.1:4748/p/land-cover>: Toolkit and notes
@@ -323,6 +341,68 @@ pass mail on to your Gmail and let Gmail label it:
    and the label name. Mail sent to that domain, or carrying that label, gets
    a pill named after the label. Both are kept only in the hub's local
    database, never in the repo.
+
+## Connect your portfolio (Fidelity through SnapTrade)
+
+The Portfolio card and page read your brokerage account through a
+[SnapTrade](https://snaptrade.com) **Personal** API key, which SnapTrade gives
+free for your own accounts.
+
+1. **Get a key.** Sign up at SnapTrade, create a Personal key, and keep the
+   client ID and consumer key at hand. Both are secret.
+2. **Save it.** Settings → Connections → Portfolio (SnapTrade): paste both and
+   click **Connect**. They go straight to the macOS Keychain. Connect shows
+   only how many accounts it found.
+3. **Connect Fidelity.** If Fidelity isn't connected in SnapTrade yet, click
+   **Connect a brokerage**. SnapTrade's page opens in a new tab and the
+   connection it makes is read-only. Then click **Sync now**.
+4. **Optional: value history.** SnapTrade's account value history is a free
+   add-on that's off by default. Turn it on under Add-ons in SnapTrade's
+   dashboard and the chart fills in your earlier days (drawn lighter and
+   labelled "SnapTrade estimate"). Without it, the chart starts the day you
+   connect.
+
+**What the hub reads.** Only these, all GET: your connections (to spot one
+that needs fixing), each connection's accounts, positions, balances, account
+value history, and account transactions limited to deposits, withdrawals,
+transfers and dividends. The one exception is a POST to SnapTrade's
+Connection Portal, which only ever asks for a read-only connection. The hub
+never calls SnapTrade's refresh endpoint (disabled for Personal keys, charged
+on other plans).
+
+**Why read-only.** The hub only shows numbers, so nothing that can trade or
+change an account is reachable, even by a bug: every request is checked
+against that list on the exact URL just before it's sent, and tests fail if
+anything else is tried. Connections it creates are read-only too.
+
+**Privacy mode.** On by default (Settings → "Hide dollar amounts by
+default"). Dollar amounts and quantities show as $••••• and aren't in the
+page's data at all until you click the eye button; percentages stay. Revealing
+lasts until you hide them again or reload. The welcome banner only ever shows
+a percentage.
+
+**How fresh it is.** The card and page say "Fidelity data as of …", the time
+SnapTrade reports for its copy. The hub syncs at start, hourly on weekdays
+from 9:30 AM to 4:00 PM Eastern plus once just after the close, and when you
+click Sync now. SnapTrade gives no previous close, so the change shown is
+"since" the hub's last snapshot from before today, never "today". Deposits
+and withdrawals are taken out of it, and of the gain and time-weighted
+return on the Portfolio page. SnapTrade updates transactions once a day, so a
+deposit made today counts as a gain until tomorrow. No % is shown when the
+starting value is under $50.
+
+**Reconnecting Fidelity about once a year.** The Fidelity connection may
+expire after about a year, according to
+[Sharesight](https://www.sharesight.com/nz/partners/fidelity), another app that
+uses SnapTrade. When SnapTrade reports it disabled, the card shows **Reconnect
+Fidelity in SnapTrade**, which opens SnapTrade's page to sign in again; until
+then you see the last saved numbers.
+
+**What it keeps.** Accounts (named by type, renamable), positions, one value
+snapshot per account per day, each holding's price for 14 days (for "movers
+since …"), and deposits, withdrawals and dividends (kind, date, amount;
+no descriptions). Account numbers are never stored, only keyed hashes so
+`check:secrets` can catch one. **Disconnect** deletes all of it and both keys.
 
 ## Development
 
