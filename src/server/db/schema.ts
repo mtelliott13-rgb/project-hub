@@ -1,4 +1,4 @@
-import { index, integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { CollectorConfig } from '../projects.ts';
 
 // Identity and match rules for each project. projects.yaml is the source of
@@ -292,3 +292,119 @@ export const emailCorrections = sqliteTable(
 );
 
 export type EmailCorrection = typeof emailCorrections.$inferSelect;
+
+// Portfolio (read-only, through SnapTrade). Never account numbers: an account
+// is SnapTrade's id plus a name you can change (default: its type, e.g.
+// "Individual"). Disconnecting the Portfolio connector deletes all four tables.
+export const portfolioAccounts = sqliteTable('portfolio_accounts', {
+  // SnapTrade's account id.
+  id: text('id').primaryKey(),
+  // SnapTrade's connection id (to show "needs fixing" and reconnect it).
+  connectionId: text('connection_id'),
+  // The account's type from the institution (raw_type), or "Investment account".
+  name: text('name').notNull(),
+  // Your own name for it, from the page; wins over `name`.
+  customName: text('custom_name'),
+  cash: real('cash'),
+  totalValue: real('total_value'),
+  currency: text('currency').notNull().default('USD'),
+  // SnapTrade's own "data as of": when it last fetched these positions from the broker.
+  asOf: integer('as_of', { mode: 'timestamp_ms' }),
+  syncedAt: integer('synced_at', { mode: 'timestamp_ms' }).notNull(),
+});
+
+export type PortfolioAccount = typeof portfolioAccounts.$inferSelect;
+
+export const portfolioPositions = sqliteTable(
+  'portfolio_positions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => portfolioAccounts.id, { onDelete: 'cascade' }),
+    symbol: text('symbol'),
+    description: text('description'),
+    assetType: text('asset_type', { enum: ['stock', 'etf', 'fund', 'cash', 'other'] }).notNull(),
+    quantity: real('quantity'),
+    price: real('price'),
+    marketValue: real('market_value'),
+    // Average cost per unit, when the broker gives it.
+    avgCost: real('avg_cost'),
+    currency: text('currency'),
+    // Already counted in the account's cash (e.g. a money market core position).
+    cashEquivalent: integer('cash_equivalent', { mode: 'boolean' }).notNull().default(false),
+  },
+  (t) => [index('portfolio_positions_account_idx').on(t.accountId)],
+);
+
+export type PortfolioPosition = typeof portfolioPositions.$inferSelect;
+
+// One row per account per day (the Mac's date), overwritten on each sync that
+// day: the history for the value-over-time chart. `source` is 'snaptrade' for
+// days backfilled from SnapTrade's estimated value history; the hub's own
+// snapshot replaces that day's row.
+export const portfolioSnapshots = sqliteTable(
+  'portfolio_snapshots',
+  {
+    date: text('date').notNull(),
+    accountId: text('account_id').notNull(),
+    totalValue: real('total_value').notNull(),
+    currency: text('currency').notNull().default('USD'),
+    takenAt: integer('taken_at', { mode: 'timestamp_ms' }).notNull(),
+    source: text('source', { enum: ['hub', 'snaptrade'] }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.date, t.accountId] })],
+);
+
+export type PortfolioSnapshot = typeof portfolioSnapshots.$inferSelect;
+
+// Each holding's price once per day (overwritten by each sync that day), so the
+// page can show movers "since <time>": SnapTrade gives no previous close. Kept
+// for 14 days; per symbol, not per account.
+export const portfolioPrices = sqliteTable(
+  'portfolio_prices',
+  {
+    date: text('date').notNull(),
+    symbol: text('symbol').notNull(),
+    price: real('price').notNull(),
+    takenAt: integer('taken_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.date, t.symbol] })],
+);
+
+export type PortfolioPrice = typeof portfolioPrices.$inferSelect;
+
+// Money moving in or out of each account, and dividends, from SnapTrade's
+// account transactions (its daily copy), so gains can exclude deposits. Only
+// the kind, date, signed amount and currency are kept: no descriptions. Replaced
+// per account once a day.
+export const portfolioFlows = sqliteTable(
+  'portfolio_flows',
+  {
+    accountId: text('account_id').notNull(),
+    id: text('id').notNull(),
+    /** YYYY-MM-DD (the transaction's UTC date, as SnapTrade gives it). */
+    date: text('date').notNull(),
+    /** deposit / withdrawal / transfer move money in or out; dividend is income, part of the gain. */
+    kind: text('kind', { enum: ['deposit', 'withdrawal', 'transfer', 'dividend'] }).notNull(),
+    /** Signed: positive into the account, negative out of it. */
+    amount: real('amount').notNull(),
+    currency: text('currency').notNull().default('USD'),
+    /**
+     * The value is an estimate: a share transfer SnapTrade didn't price on its
+     * date (an amount with no price, or valued at today's price).
+     */
+    estimated: integer('estimated', { mode: 'boolean' }).notNull().default(false),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.id] })],
+);
+
+export type PortfolioFlow = typeof portfolioFlows.$inferSelect;
+
+// Fingerprints for check:secrets: a keyed hash (HMAC-SHA-256, key in the
+// Keychain) of each account-number-like value SnapTrade sent (masked number's
+// last 4, the institution's account id). The values themselves are never kept.
+export const portfolioMarkers = sqliteTable('portfolio_markers', {
+  hash: text('hash').primaryKey(),
+  kind: text('kind', { enum: ['last4', 'full'] }).notNull(),
+});

@@ -26,6 +26,7 @@ import {
   type FieldStatus,
 } from './api.ts';
 import { ago, Card, Pill, PrimaryButton, SoftButton, Switch } from './ui.tsx';
+import { PortfolioSettings } from './portfolio/PortfolioSettings.tsx';
 
 /** The status pill: words and an icon, never colour alone. */
 export function ConnectorPill({ s }: { s: Pick<ConnectorStatus, 'state' | 'sample'> }) {
@@ -151,7 +152,7 @@ function ConnectorCard({ s }: { s: ConnectorStatus }) {
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-[14px] font-semibold text-ink">{s.name}</h3>
         <ConnectorPill s={s} />
-        {s.account && connected && <span className="text-[12px] text-muted">as {s.account}</span>}
+        {s.account && connected && <span className="text-[12px] text-muted">{s.id === 'snaptrade' ? `· ${s.account}` : `as ${s.account}`}</span>}
         {s.lastSyncAt && <span className="text-[12px] text-muted">· synced {ago(s.lastSyncAt)}</span>}
       </div>
       <p className="mt-1 text-[13px] text-muted">{s.description}</p>
@@ -220,6 +221,7 @@ function ConnectorCard({ s }: { s: ConnectorStatus }) {
         )}
       </div>
       {s.id === 'google' && <EmailSettings google={s} />}
+      {s.id === 'snaptrade' && <PortfolioSettings connector={s} />}
 
       {(note || flash) && (
         <p role="status" className="mt-2 text-[13px] text-live" data-testid="connector-note">

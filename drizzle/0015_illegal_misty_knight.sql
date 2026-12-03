@@ -1,0 +1,1 @@
+ALTER TABLE `portfolio_flows` ADD `estimated` integer DEFAULT false NOT NULL;

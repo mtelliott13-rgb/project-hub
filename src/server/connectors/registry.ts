@@ -47,6 +47,8 @@ export function connectorRegistry(deps: RegistryDeps) {
   const { db, secrets, origin, onChange = () => {}, onSynced = () => {}, log = () => {}, now = () => new Date() } = deps;
   const byId = new Map(deps.connectors.map((c) => [c.id, c]));
   const syncing = new Map<string, Promise<ConnectorStatus>>();
+  // When each connector last tried to sync (success or not), for scheduledSyncDue.
+  const attempted = new Map<string, Date>();
   const timers: ReturnType<typeof setInterval>[] = [];
 
   const get = (id: string) => {
@@ -208,6 +210,7 @@ export function connectorRegistry(deps: RegistryDeps) {
     const p = (async () => {
       const state = row(id)?.state ?? 'not-set-up';
       if (!c.sync || !ACTIVE_STATES.includes(state)) return status(id);
+      attempted.set(id, now());
       try {
         const r = await c.sync(ctx(c));
         write(id, { state: 'connected', lastSyncAt: now(), lastError: null, ...(r && r.account !== undefined && { account: r.account }) });
@@ -226,6 +229,13 @@ export function connectorRegistry(deps: RegistryDeps) {
     })().finally(() => syncing.delete(id));
     syncing.set(id, p);
     return p;
+  }
+
+  /** One tick of the schedule: syncs unless the connector's gate says not now. */
+  function scheduledTick(id: string): Promise<ConnectorStatus> | null {
+    const c = get(id);
+    if (c.scheduledSyncDue && !c.scheduledSyncDue(now(), attempted.get(id) ?? row(id)?.lastSyncAt ?? null)) return null;
+    return sync(id);
   }
 
   /** Marks a connector as needing reconnect from outside a sync (e.g. creating an event hit a rejected token). */
@@ -251,13 +261,14 @@ export function connectorRegistry(deps: RegistryDeps) {
     markNeedsReconnect,
     disconnect,
     sync,
+    scheduledTick,
     safeMessage: (id: string, e: unknown) => safeMessage(get(id), e),
     /** Syncs connected connectors now (those that ask for it) and on their schedules. */
     start() {
       for (const c of byId.values()) {
         if (!c.sync || !c.syncEveryMs) continue;
         if (c.syncOnStart) void sync(c.id);
-        const t = setInterval(() => void sync(c.id), c.syncEveryMs);
+        const t = setInterval(() => void scheduledTick(c.id), c.syncEveryMs);
         t.unref?.();
         timers.push(t);
       }

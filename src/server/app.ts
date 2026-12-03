@@ -31,6 +31,8 @@ import { addCalendarRoutes, landingPage } from './calendar-routes.ts';
 import type { CalendarService } from './calendar.ts';
 import type { EmailService } from './email.ts';
 import { addEmailRoutes } from './email-routes.ts';
+import type { PortfolioService } from './portfolio.ts';
+import { addPortfolioRoutes } from './portfolio-routes.ts';
 import { addTaskRoutes, type TaskService } from './tasks.ts';
 import { addNoteDismissalRoutes, addQuickAddRoutes, addReminderRoutes } from './reminders.ts';
 import { getDefaults, localTimeZone } from './calendar.ts';
@@ -113,6 +115,8 @@ type AppDeps = DocDeps & {
   tasks: TaskService;
   /** Read-only Gmail, metadata only (Email). Never exposed through /agent or MCP. */
   email: EmailService;
+  /** Read-only brokerage accounts through SnapTrade. Never exposed through /agent or MCP, never sent to Claude. */
+  portfolio: PortfolioService;
   /** Runs `claude -p` for the quick-add parser (tests pass a fake). */
   quickAddRunner: Runner;
   /** Sample data: the quick-add parser defaults to None. */
@@ -266,6 +270,7 @@ export function createApp(deps: AppDeps) {
   addCalendarRoutes(app, { db, calendar: deps.calendar, connectors: deps.connectors, origins });
   addTaskRoutes(app, { tasks: deps.tasks, calendar: deps.calendar, origins });
   addEmailRoutes(app, { email: deps.email, origins });
+  addPortfolioRoutes(app, { portfolio: deps.portfolio, connectors: deps.connectors, origins });
   addReminderRoutes(app, { calendar: deps.calendar, tasks: deps.tasks, origins });
   addNoteDismissalRoutes(app, { db, origins });
   addQuickAddRoutes(app, {

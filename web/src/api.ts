@@ -333,3 +333,38 @@ export const saveEmailSettings = (patch: { enabled?: boolean; claudeSort?: boole
 export const syncEmail = () => hub<{ status: EmailStatus }>('/api/email/sync', { method: 'POST', body: {} });
 export const correctEmail = (body: { messageId: string; verdict: 'priority' | 'not' | 'clear'; scope?: 'sender' | 'domain' }) =>
   hub<{ changed: number }>('/api/email/corrections', { method: 'POST', body });
+
+// Portfolio (read-only, through SnapTrade). Dollar amounts come only when the page asks with reveal.
+export type PortfolioState = 'not-set-up' | 'ready' | 'needs-fixing' | 'key-rejected' | 'error';
+export type PortfolioStatus = {
+  state: PortfolioState;
+  lastSyncAt: string | null;
+  error: string | null;
+  accountCount: number;
+  connections: { name: string; type: string | null; disabled: boolean; disabledAt: string | null; delayed: boolean }[];
+  asOf: string | null;
+  history: 'on' | 'off' | null;
+  canConnect: boolean;
+  hideDollars: boolean;
+  sample: boolean;
+};
+export type PortfolioAccountName = { id: string; name: string; defaultName: string; renamed: boolean; asOf: string | null };
+export const fetchPortfolioStatus = () => hub<PortfolioStatus>('/api/portfolio/status');
+export const fetchPortfolioAccounts = () => hub<PortfolioAccountName[]>('/api/portfolio/accounts');
+export const syncPortfolio = () => hub<PortfolioStatus>('/api/portfolio/sync', { method: 'POST', body: {} });
+export const portfolioPortal = (fix: boolean) => hub<{ url: string }>('/api/portfolio/portal', { method: 'POST', body: { fix } });
+export const renamePortfolioAccount = (id: string, name: string | null) => hub<{ ok: true }>(`/api/portfolio/accounts/${id}`, { method: 'PUT', body: { name } });
+export const savePortfolioSettings = (patch: { hideDollars: boolean }) => hub<PortfolioStatus>('/api/portfolio/settings', { method: 'PUT', body: patch });
+
+// Portfolio data for the card and page. Dollar amounts come only with reveal
+// (the eye button); otherwise the server leaves them out.
+export type { HoldingView, PortfolioView, Slice } from '../../src/server/portfolio-view.ts';
+import type { PortfolioView as PView } from '../../src/server/portfolio-view.ts';
+export type PortfolioAnswer = { status: PortfolioStatus; view: PView | null };
+export const fetchPortfolio = (reveal: boolean, account: string | null) => {
+  const q = new URLSearchParams();
+  if (reveal) q.set('reveal', '1');
+  if (account) q.set('account', account);
+  const qs = q.toString();
+  return hub<PortfolioAnswer>(`/api/portfolio${qs ? `?${qs}` : ''}`);
+};

@@ -1,6 +1,6 @@
 // The connector interface (Today page). A connector is one outside service the
 // hub can talk to: Google (Calendar now, Gmail later), the Anthropic API, and
-// later Fidelity through SnapTrade or a news source.
+// your Fidelity portfolio through SnapTrade, and later a news source.
 //
 // Rules every connector follows:
 // - Off until you click Connect. Before that (and after Disconnect, or once it
@@ -75,6 +75,11 @@ export interface Connector {
   syncEveryMs?: number;
   /** Also sync once when the hub starts (if connected). */
   syncOnStart?: boolean;
+  /**
+   * Optional gate for the scheduled syncs (not start or Sync now): given now and
+   * the last sync attempt, whether this tick should sync. E.g. market hours.
+   */
+  scheduledSyncDue?(now: Date, lastAttempt: Date | null): boolean;
   connect(ctx: ConnectorContext, opts?: { returnTo?: string }): Promise<ConnectResult>;
   /**
    * For redirect (OAuth) connectors: finishes connecting when the service sends

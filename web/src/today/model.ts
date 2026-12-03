@@ -68,12 +68,14 @@ export const isNow = (e: EventDto, now: Date) => !e.allDay && Date.parse(e.start
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** The banner line: "3 events today · 2 priority emails · 2 tasks · 4 sessions running". */
-export function todaySummary(c: { eventsToday: number | null; openTasks: number; running: number; idle?: number; priorityEmails?: number | null }): string {
+export function todaySummary(c: { eventsToday: number | null; openTasks: number; running: number; idle?: number; priorityEmails?: number | null; portfolio?: string | null }): string {
   const parts = [
     ...(c.eventsToday === null ? [] : [c.eventsToday === 0 ? 'No events today' : `${plural(c.eventsToday, 'event')} today`]),
     // Unread priority email, only while Email is on and working.
     ...(c.priorityEmails ? [plural(c.priorityEmails, 'priority email')] : []),
     plural(c.openTasks, 'task'),
+    // "Portfolio +0.6%": percent only, never dollars.
+    ...(c.portfolio ? [c.portfolio] : []),
     c.running === 0 ? 'nothing running' : `${plural(c.running, 'session')} running${c.idle ? ` (${c.idle} idle)` : ''}`,
   ];
   return parts.join(' · ');

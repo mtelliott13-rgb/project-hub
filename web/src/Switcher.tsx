@@ -3,7 +3,7 @@
 // hub's actions and pages. Enter opens the page; ⌘Enter on a project runs its Resume.
 import { useQuery } from '@tanstack/react-query';
 import { Command } from 'cmdk';
-import { BellPlus, CalendarDays, Inbox, LayoutGrid, Lightbulb, Play, Plus, Search, Settings, type LucideIcon } from 'lucide-react';
+import { BellPlus, CalendarDays, Inbox, LayoutGrid, Lightbulb, PieChart, Play, Plus, Search, Settings, type LucideIcon } from 'lucide-react';
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import { sortProjects } from '../../src/server/activity.ts';
 import { fetchProjects } from './api.ts';
@@ -20,6 +20,7 @@ const PAGES: { to: string; label: string; Icon: LucideIcon }[] = [
   { to: '/projects', label: 'Go to Projects', Icon: LayoutGrid },
   { to: '/inbox', label: 'Go to Inbox', Icon: Inbox },
   { to: '/ideas', label: 'Go to Ideas', Icon: Lightbulb },
+  { to: '/portfolio', label: 'Go to Portfolio', Icon: PieChart },
   { to: '/settings', label: 'Go to Settings', Icon: Settings },
 ];
 
