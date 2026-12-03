@@ -358,6 +358,22 @@ export const portfolioSnapshots = sqliteTable(
 
 export type PortfolioSnapshot = typeof portfolioSnapshots.$inferSelect;
 
+// Each holding's price once per day (overwritten by each sync that day), so the
+// page can show movers "since <time>": SnapTrade gives no previous close. Kept
+// for 14 days; per symbol, not per account.
+export const portfolioPrices = sqliteTable(
+  'portfolio_prices',
+  {
+    date: text('date').notNull(),
+    symbol: text('symbol').notNull(),
+    price: real('price').notNull(),
+    takenAt: integer('taken_at', { mode: 'timestamp_ms' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.date, t.symbol] })],
+);
+
+export type PortfolioPrice = typeof portfolioPrices.$inferSelect;
+
 // Fingerprints for check:secrets: a keyed hash (HMAC-SHA-256, key in the
 // Keychain) of each account-number-like value SnapTrade sent (masked number's
 // last 4, the institution's account id). The values themselves are never kept.

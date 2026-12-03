@@ -24,7 +24,7 @@ import {
   snaptradeConnector,
 } from '../src/server/connectors/snaptrade.ts';
 import { openDb } from '../src/server/db/index.ts';
-import { portfolioAccounts, portfolioMarkers, portfolioPositions, portfolioSnapshots, settings } from '../src/server/db/schema.ts';
+import { portfolioAccounts, portfolioMarkers, portfolioPositions, portfolioPrices, portfolioSnapshots, settings } from '../src/server/db/schema.ts';
 import { markerHash } from '../src/server/portfolio.ts';
 import { assetTypeOf, changeSince, defaultAccountName, historySeries, localDate, marketValueOf, portfolioSyncDue } from '../src/server/portfolio-rules.ts';
 import { memorySecrets } from '../src/server/secrets.ts';
@@ -455,6 +455,68 @@ describe('schedule', () => {
   });
 });
 
+describe('privacy mode on the server', () => {
+  const get = async (s: ReturnType<typeof setup>, q = '') => {
+    const r = await s.app.request(`${HUB}/api/portfolio${q}`, { headers: PAGE_GET });
+    return { r, text: await r.text() };
+  };
+
+  it('leaves every dollar amount and quantity out of the answer unless revealed', async () => {
+    const s = setup();
+    s.fake.total = 12345.67;
+    await s.connect();
+    // A second day, so there is a change with an amount and a history line.
+    s.fake.total = 12999.01;
+    s.clock.now = new Date('2026-12-02T15:00:00Z');
+    await s.t.connectors.sync('snaptrade');
+
+    const hidden = await get(s);
+    expect(hidden.r.headers.get('Cache-Control')).toBe('no-store');
+    const v = JSON.parse(hidden.text).view;
+    expect(v.hidden).toBe(true);
+    expect(v.total).toBeNull();
+    expect(v.change.amount).toBeNull();
+    expect(v.change.pct).toBeCloseTo(5.29, 1);
+    expect(v.seriesKind).toBe('index');
+    expect(v.series.at(-1).v).toBe(100);
+    expect(v.totals.value).toBeNull();
+    expect(v.totals.gain).toBeNull();
+    for (const h of v.holdings) for (const k of ['quantity', 'price', 'value', 'avgCost', 'gain']) expect(h[k], `${h.symbol}.${k}`).toBeNull();
+    // Percentages stay.
+    expect(v.holdings.every((h: { weight: number | null }) => typeof h.weight === 'number')).toBe(true);
+    expect(v.holdings.find((h: { symbol: string }) => h.symbol === 'ZWID').gainPct).toBeCloseTo(26.25, 2);
+    // None of the amounts appears anywhere in the text.
+    for (const amount of ['12345', '12999', '653.34', '505', '2000', '50.5', '"40"', 'Example Brokerage 4321', '4321']) expect(hidden.text).not.toContain(amount);
+
+    const shown = JSON.parse((await get(s, '?reveal=1')).text).view;
+    expect(shown.hidden).toBe(false);
+    expect(shown.total).toBe(12999.01);
+    expect(shown.change.amount).toBeCloseTo(653.34, 2);
+    expect(shown.holdings.find((h: { symbol: string }) => h.symbol === 'ZWID')).toMatchObject({ quantity: 10, price: 50.5, value: 505, avgCost: 40, gain: 105 });
+  });
+
+  it('counts money market cash equivalents as cash, and filters by account', async () => {
+    const s = setup();
+    s.fake.twoAccounts = true;
+    await s.connect();
+    const all = JSON.parse((await get(s, '?reveal=1')).text).view;
+    expect(all.accounts.map((a: { name: string }) => a.name)).toEqual(['Individual', 'Roth IRA']);
+    expect(all.holdings.find((h: { symbol: string }) => h.symbol === 'MMKTX').type).toBe('cash');
+    expect(all.byType.map((x: { key: string }) => x.key)).toEqual(['etf', 'stock', 'cash']);
+    const one = JSON.parse((await get(s, `?reveal=1&account=${ACCT2}`)).text).view;
+    expect(one.account).toBe(ACCT2);
+    expect(one.total).toBe(5000);
+    expect((await get(s, '?account=not-an-id')).r.status).toBe(404);
+  });
+
+  it('sends no view before the connector is set up', async () => {
+    const s = setup();
+    const body = JSON.parse((await get(s)).text);
+    expect(body.status.state).toBe('not-set-up');
+    expect(body.view).toBeNull();
+  });
+});
+
 describe('disconnect', () => {
   it('deletes every portfolio table, the bookkeeping and the secrets; keeps the privacy preference', async () => {
     const s = setup();
@@ -462,8 +524,9 @@ describe('disconnect', () => {
     await s.connect();
     setSetting(s.db, 'portfolio.hide-dollars', false);
     expect(s.db.select().from(portfolioSnapshots).all().length).toBeGreaterThan(0);
+    expect(s.db.select().from(portfolioPrices).all().length).toBeGreaterThan(0);
     await s.t.connectors.disconnect('snaptrade');
-    for (const table of [portfolioAccounts, portfolioPositions, portfolioSnapshots, portfolioMarkers]) expect(s.db.select().from(table).all()).toEqual([]);
+    for (const table of [portfolioAccounts, portfolioPositions, portfolioSnapshots, portfolioMarkers, portfolioPrices]) expect(s.db.select().from(table).all()).toEqual([]);
     const keys = s.db.select().from(settings).all().map((r) => r.key);
     expect(keys.filter((k) => k.startsWith('portfolio.'))).toEqual(['portfolio.hide-dollars']);
     for (const k of ['client-id', 'consumer-key', 'scan-key']) expect(await s.t.secrets.has(`snaptrade.${k}`)).toBe(false);

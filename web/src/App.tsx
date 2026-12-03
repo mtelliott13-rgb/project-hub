@@ -11,6 +11,7 @@ import { Link, route, usePath } from './router.tsx';
 import { PrimaryButton } from './ui.tsx';
 import { HomePage } from './home/HomePage.tsx';
 import { TodayPage } from './today/TodayPage.tsx';
+import { PortfolioPage } from './portfolio/PortfolioPage.tsx';
 import { Plus, User } from 'lucide-react';
 import { Switcher, SwitcherButton } from './Switcher.tsx';
 
@@ -58,7 +59,7 @@ export function App() {
   const inbox = useQuery({ queryKey: ['inbox'], queryFn: fetchInbox }).data;
   const waiting = inbox ? inbox.links.length + inbox.sessions.length + inbox.chats.length : 0;
   useEffect(() => {
-    const names = { today: 'Today', ideas: 'Ideas', inbox: 'Inbox', settings: 'Settings' } as Record<string, string>;
+    const names = { today: 'Today', ideas: 'Ideas', inbox: 'Inbox', settings: 'Settings', portfolio: 'Portfolio' } as Record<string, string>;
     document.title = names[here.page] ? `${names[here.page]} · Project Hub` : 'Project Hub';
   }, [here.page]);
 
@@ -130,6 +131,7 @@ export function App() {
         {here.page === 'ideas' && <IdeasPage />}
         {here.page === 'inbox' && <InboxPage run={run} />}
         {here.page === 'settings' && <SettingsPage />}
+        {here.page === 'portfolio' && <PortfolioPage />}
         {adding && <ProjectForm onClose={() => setAdding(false)} />}
         <Switcher run={run} open={finding} setOpen={setFinding} onNewProject={() => setAdding(true)} />
       </main>

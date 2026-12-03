@@ -13,7 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { like } from 'drizzle-orm';
 import type { Db } from '../src/server/db/index.ts';
-import { calendarEvents, chats, emailMessages, sessions, tasks } from '../src/server/db/schema.ts';
+import { calendarEvents, chats, emailMessages, portfolioAccounts, portfolioPositions, portfolioPrices, portfolioSnapshots, sessions, tasks } from '../src/server/db/schema.ts';
+import { localDate } from '../src/server/portfolio-rules.ts';
 import { gmailLink } from '../src/server/email-rules.ts';
 import { setSetting } from '../src/server/settings.ts';
 import { addDays, dateOnly, rfc3339, startOfDay } from '../src/server/calendar.ts';
@@ -318,4 +319,60 @@ export function seedEmail(db: Db, now = Date.now()) {
   setSetting(db, 'email.school-label', 'Campus');
   setSetting(db, 'email.school-domain', 'campus.example');
   setSetting(db, 'email.last-sync-at', new Date(now - 4 * MIN).toISOString());
+}
+
+// ---- Portfolio: one made-up account with fictional tickers and 45 days of value ----
+
+type SampleHolding = { symbol: string; description: string; kind: 'stock' | 'etf' | 'fund'; quantity: number; price: number; avgCost: number | null; yesterday: number; cashEquivalent?: boolean };
+
+/** Fictional companies and funds. The tickers are made up, not real listings. */
+const HOLDINGS: SampleHolding[] = [
+  { symbol: 'QXTF', description: 'Quixote Total Market ETF', kind: 'etf', quantity: 62, price: 241.37, avgCost: 198.4, yesterday: 239.9 },
+  { symbol: 'ZWID', description: 'Zephyr Widgets Inc.', kind: 'stock', quantity: 40, price: 132.8, avgCost: 118.25, yesterday: 128.61 },
+  { symbol: 'VXQI', description: 'Vexquin International Index Fund', kind: 'fund', quantity: 310.442, price: 28.14, avgCost: 26.9, yesterday: 28.22 },
+  { symbol: 'KZNO', description: 'Kazoo Networks Corp.', kind: 'stock', quantity: 55, price: 61.02, avgCost: 72.5, yesterday: 62.95 },
+  { symbol: 'PLMQ', description: 'Plumquist Foods Co.', kind: 'stock', quantity: 80, price: 44.6, avgCost: 41.1, yesterday: 44.38 },
+  { symbol: 'JRBQ', description: 'Jarbo Quantum Inc.', kind: 'stock', quantity: 12, price: 188.45, avgCost: null, yesterday: 181.7 },
+  { symbol: 'QXBD', description: 'Quixote Bond Index ETF', kind: 'etf', quantity: 70, price: 51.19, avgCost: 52.3, yesterday: 51.24 },
+  { symbol: 'MMKTX', description: 'Meadowlark Money Market Fund', kind: 'fund', quantity: 1840.5, price: 1, avgCost: 1, yesterday: 1, cashEquivalent: true },
+];
+const SAMPLE_ACCOUNT = id(9001);
+const SAMPLE_CONNECTION = id(9101);
+const EXTRA_CASH = 412.18;
+
+export function seedPortfolio(db: Db, now = Date.now()) {
+  const kinds = { stock: 'stock', etf: 'etf', fund: 'fund' } as const;
+  const invested = HOLDINGS.filter((h) => !h.cashEquivalent).reduce((sum, h) => sum + h.quantity * h.price, 0);
+  const cash = HOLDINGS.filter((h) => h.cashEquivalent).reduce((sum, h) => sum + h.quantity * h.price, 0) + EXTRA_CASH;
+  const total = Math.round((invested + cash) * 100) / 100;
+  const today = startOfDay(new Date(now));
+  db.transaction((tx) => {
+    tx.delete(portfolioPositions).run();
+    tx.delete(portfolioAccounts).run();
+    tx.delete(portfolioSnapshots).run();
+    tx.delete(portfolioPrices).run();
+    tx.insert(portfolioAccounts)
+      .values({ id: SAMPLE_ACCOUNT, connectionId: SAMPLE_CONNECTION, name: 'Individual', customName: null, cash, totalValue: total, currency: 'USD', asOf: new Date(now - 7 * MIN), syncedAt: new Date(now - 6 * MIN) })
+      .run();
+    for (const h of HOLDINGS) {
+      tx.insert(portfolioPositions)
+        .values({ accountId: SAMPLE_ACCOUNT, symbol: h.symbol, description: h.description, assetType: kinds[h.kind], quantity: h.quantity, price: h.price, marketValue: h.quantity * h.price, avgCost: h.avgCost, currency: 'USD', cashEquivalent: !!h.cashEquivalent })
+        .run();
+      if (h.cashEquivalent) continue;
+      for (const [day, price] of [[1, h.yesterday], [0, h.price]] as const) {
+        const taken = day === 0 ? new Date(now - 6 * MIN) : new Date(addDays(today, -day).getTime() + 16 * HOUR + 5 * MIN);
+        tx.insert(portfolioPrices).values({ date: localDate(addDays(today, -day)), symbol: h.symbol, price, takenAt: taken }).run();
+      }
+    }
+    // 45 days of closing values: a gentle made-up walk that ends at today's total.
+    for (let day = 44; day >= 0; day--) {
+      const d = addDays(today, -day);
+      const drift = 1 - day * 0.0021 + Math.sin(day / 3.1) * 0.012 + Math.sin(day / 1.3) * 0.004;
+      const value = day === 0 ? total : day === 1 ? total / 1.0064 : Math.round(total * drift * 100) / 100;
+      const takenAt = day === 0 ? new Date(now - 6 * MIN) : new Date(d.getTime() + 16 * HOUR + 5 * MIN);
+      tx.insert(portfolioSnapshots).values({ date: localDate(d), accountId: SAMPLE_ACCOUNT, totalValue: value, currency: 'USD', takenAt, source: 'hub' }).run();
+    }
+  });
+  setSetting(db, 'portfolio.connections', [{ id: SAMPLE_CONNECTION, name: 'Sample Brokerage', type: 'read', disabled: false, disabledAt: null, delayed: false }]);
+  setSetting(db, 'portfolio.history', null);
 }

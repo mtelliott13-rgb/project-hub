@@ -35,6 +35,19 @@ export function addPortfolioRoutes(app: Hono, { portfolio, connectors, origins }
 
   app.get('/api/portfolio/status', async (c) => c.json(await portfolio.status()));
 
+  /**
+   * The card's and page's numbers. Dollar amounts are in the answer only with
+   * ?reveal=1 (the eye button); otherwise they're left out here, not hidden by
+   * the page. ?account=<id> narrows it to one account.
+   */
+  app.get('/api/portfolio', async (c) => {
+    const account = c.req.query('account');
+    if (account !== undefined && !ACCOUNT_ID.test(account)) return c.json({ error: 'No such account' }, 404);
+    const status = await portfolio.status();
+    const view = status.state === 'not-set-up' && !status.sample ? null : portfolio.view({ reveal: c.req.query('reveal') === '1', account: account ?? null });
+    return c.json({ status, view });
+  });
+
   /** Account names and freshness for Settings (no dollar amounts). */
   app.get('/api/portfolio/accounts', (c) =>
     c.json(portfolio.accounts().map((a) => ({ id: a.id, name: a.customName ?? a.name, defaultName: a.name, renamed: a.customName !== null, asOf: a.asOf?.toISOString() ?? null }))),

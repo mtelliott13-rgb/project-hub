@@ -1,5 +1,5 @@
 // The Today page: welcome banner with a one-line summary, the quick-add bar,
-// then the Agenda and Email cards, then Tasks, "Pick up where you left off" and
+// then the Agenda and Email cards, the Portfolio card (full width), then Tasks, "Pick up where you left off" and
 // what's running. Laid out as a grid so later cards (portfolio, news) slot in
 // as more children of the main or lower row, with no placeholders until then.
 import { useQuery } from '@tanstack/react-query';
@@ -17,6 +17,9 @@ import { AgendaCard, useNow } from './Agenda.tsx';
 import { TasksCard } from './Tasks.tsx';
 import { QuickAdd } from './QuickAdd.tsx';
 import { agenda, openTasks, todaySummary } from './model.ts';
+import { PortfolioCard } from '../portfolio/PortfolioCard.tsx';
+import { bannerPart } from '../portfolio/model.ts';
+import { usePortfolio } from '../portfolio/parts.tsx';
 
 export function TodayPage({ run }: { run: Run }) {
   const projects = useQuery({ queryKey: ['projects'], queryFn: fetchProjects });
@@ -25,6 +28,8 @@ export function TodayPage({ run }: { run: Run }) {
   const email = useQuery({ queryKey: ['email'], queryFn: () => fetchEmail() });
   const emailWorking = email.data && ['ready', 'error'].includes(email.data.status.state);
   const activity = useActivity();
+  // Percent only, never dollars, whatever privacy mode says.
+  const portfolio = usePortfolio();
   const now = useNow();
   const active = (projects.data ?? []).filter((p) => !p.archived);
   const stats = homeStats(active, activity);
@@ -36,6 +41,7 @@ export function TodayPage({ run }: { run: Run }) {
     priorityEmails: emailWorking ? unreadPriority(email.data!.messages) : null,
     running: stats.running,
     idle: stats.idle,
+    portfolio: portfolio.status && portfolio.status.state !== 'not-set-up' ? bannerPart(portfolio.view?.change) : null,
   });
   const calendarReady = !!g && (g.sample || g.state === 'connected' || g.state === 'error');
 
@@ -47,6 +53,9 @@ export function TodayPage({ run }: { run: Run }) {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         <AgendaCard data={calendar.data} projects={active} error={calendar.error} />
         <EmailCard data={email.data} projects={active} error={email.error} />
+        <div className="lg:col-span-3">
+          <PortfolioCard />
+        </div>
       </div>
       <div className="grid grid-cols-1 items-start gap-5 md:grid-cols-2 lg:grid-cols-3">
         <TasksCard tasks={tasks.data ?? []} projects={active} calendarReady={calendarReady} />

@@ -17,9 +17,10 @@
 //
 // Nothing here goes to Claude, /agent or MCP, and nothing suggests a trade.
 import crypto from 'node:crypto';
-import { eq, notInArray } from 'drizzle-orm';
+import { eq, lt, notInArray } from 'drizzle-orm';
 import type { Db } from './db/index.ts';
-import { portfolioAccounts, portfolioMarkers, portfolioPositions, portfolioSnapshots, type PortfolioAccount } from './db/schema.ts';
+import { portfolioAccounts, portfolioMarkers, portfolioPositions, portfolioPrices, portfolioSnapshots, type PortfolioAccount } from './db/schema.ts';
+import { buildView, type PortfolioView } from './portfolio-view.ts';
 import type { ConnectorRegistry } from './connectors/registry.ts';
 import { AuthRejected, ConnectorError, type ConnectorContext } from './connectors/types.ts';
 import { NotEnabled, SCAN_KEY, snaptradeClient, type SnapAccount, type SnapClient, type SnapPositions } from './connectors/snaptrade.ts';
@@ -27,6 +28,8 @@ import { getSetting, setSetting } from './settings.ts';
 import { assetTypeOf, defaultAccountName, localDate, marketValueOf, type AssetType } from './portfolio-rules.ts';
 
 export const PORTFOLIO_ID = 'snaptrade';
+/** Days of per-holding prices kept, for movers. */
+const PRICE_DAYS = 14;
 
 const S = {
   connections: 'portfolio.connections',
@@ -194,11 +197,17 @@ export function portfolioService(deps: PortfolioDeps) {
         tx.insert(portfolioAccounts).values({ id: a.id, ...values }).onConflictDoUpdate({ target: portfolioAccounts.id, set: values }).run();
         tx.delete(portfolioPositions).where(eq(portfolioPositions.accountId, a.id)).run();
         if (rows.length) tx.insert(portfolioPositions).values(rows).run();
+        for (const r of rows) {
+          if (!r.symbol || r.price === null || r.assetType === 'cash' || r.cashEquivalent) continue;
+          const price = { price: r.price, takenAt: at };
+          tx.insert(portfolioPrices).values({ date: today, symbol: r.symbol, ...price }).onConflictDoUpdate({ target: [portfolioPrices.date, portfolioPrices.symbol], set: price }).run();
+        }
         if (total !== null) {
           const snap = { totalValue: total, currency, takenAt: at, source: 'hub' as const };
           tx.insert(portfolioSnapshots).values({ date: today, accountId: a.id, ...snap }).onConflictDoUpdate({ target: [portfolioSnapshots.date, portfolioSnapshots.accountId], set: snap }).run();
         }
       }
+      tx.delete(portfolioPrices).where(lt(portfolioPrices.date, localDate(new Date(at.getTime() - PRICE_DAYS * 86_400_000)))).run();
       // Accounts SnapTrade no longer lists go (their snapshots stay, as history).
       const ids = fetched.map((f) => f.account.id);
       const gone = ids.length ? tx.select({ id: portfolioAccounts.id }).from(portfolioAccounts).where(notInArray(portfolioAccounts.id, ids)).all() : tx.select({ id: portfolioAccounts.id }).from(portfolioAccounts).all();
@@ -247,6 +256,7 @@ export function portfolioService(deps: PortfolioDeps) {
       tx.delete(portfolioAccounts).run();
       tx.delete(portfolioSnapshots).run();
       tx.delete(portfolioMarkers).run();
+      tx.delete(portfolioPrices).run();
     });
     for (const k of DATA_SETTINGS) set(k, null);
     onChange();
@@ -286,7 +296,23 @@ export function portfolioService(deps: PortfolioDeps) {
 
   const accounts = (): PortfolioAccount[] => db.select().from(portfolioAccounts).all();
 
-  return { status, syncWith, wipe, portalUrl, rename, setHideDollars, accounts };
+  /**
+   * The card's and page's data. Unless `reveal`, every dollar amount (and
+   * quantity) is left out here on the server, so it never reaches the page.
+   */
+  function view(opts: { reveal: boolean; account?: string | null }): PortfolioView {
+    return buildView({
+      accounts: accounts(),
+      positions: db.select().from(portfolioPositions).all(),
+      snapshots: db.select().from(portfolioSnapshots).all(),
+      prices: db.select().from(portfolioPrices).all(),
+      now: now(),
+      reveal: opts.reveal,
+      account: opts.account ?? null,
+    });
+  }
+
+  return { status, syncWith, wipe, portalUrl, rename, setHideDollars, accounts, view };
 }
 
 export type PortfolioService = ReturnType<typeof portfolioService>;

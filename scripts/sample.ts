@@ -1,5 +1,6 @@
 // `pnpm sample`: runs the hub against sample-data/ (made-up projects, ideas,
-// a toolkit checklist and a Career HQ-style review queue) on port 4748, so it
+// a toolkit checklist, a Career HQ-style review queue and a made-up portfolio
+// with fictional tickers) on port 4748, so it
 // can run beside a real hub on 4747 without touching ~/.project-hub.
 //
 // projects.yaml needs absolute paths, so this writes sample-data/projects.yaml
@@ -13,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, syncProjects } from '../src/server/db/index.ts';
 import { loadProjects } from '../src/server/projects.ts';
-import { SAMPLE_REPO, buildSampleRepo, seedActivity, seedEmail, seedToday, setFileTimes } from './sample-seed.ts';
+import { SAMPLE_REPO, buildSampleRepo, seedActivity, seedEmail, seedPortfolio, seedToday, setFileTimes } from './sample-seed.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sample = path.join(root, 'sample-data');
@@ -29,6 +30,7 @@ syncProjects(db, loadProjects(projectsFile));
 seedActivity(db, sample, now);
 seedToday(db, now);
 seedEmail(db, now);
+seedPortfolio(db, now);
 db.$client.close();
 
 const port = process.env.PROJECT_HUB_PORT ?? '4748';

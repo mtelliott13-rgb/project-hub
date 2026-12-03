@@ -4,8 +4,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ExternalLink, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
-import { fetchPortfolioAccounts, fetchPortfolioStatus, portfolioPortal, renamePortfolioAccount, syncPortfolio, type ConnectorStatus, type PortfolioAccountName, type PortfolioStatus } from '../api.ts';
-import { ago, PrimaryButton, SoftButton } from '../ui.tsx';
+import { fetchPortfolioAccounts, fetchPortfolioStatus, portfolioPortal, renamePortfolioAccount, savePortfolioSettings, syncPortfolio, type ConnectorStatus, type PortfolioAccountName, type PortfolioStatus } from '../api.ts';
+import { ago, PrimaryButton, SoftButton, Switch } from '../ui.tsx';
 import { asOfLabel } from './model.ts';
 
 /**
@@ -47,9 +47,22 @@ export function PortfolioSettings({ connector }: { connector: ConnectorStatus })
     onSuccess: () => void queryClient.invalidateQueries(),
     onError: (e: Error) => setMessage(e.message),
   });
+  const hide = useMutation({
+    mutationFn: (on: boolean) => savePortfolioSettings({ hideDollars: on }),
+    onSuccess: () => void queryClient.invalidateQueries(),
+    onError: (e: Error) => setMessage(e.message),
+  });
   const s = status.data;
-  if (!s || connector.state === 'not-set-up') return null;
-  const live = s.state === 'ready' || s.state === 'needs-fixing' || s.state === 'error';
+  if (!s) return null;
+  const privacy = (
+    <div className="mt-3">
+      <Switch checked={s.hideDollars} onChange={(on) => hide.mutate(on)} disabled={hide.isPending} label="Hide dollar amounts by default" testId="portfolio-hide-dollars" />
+      <p className="mt-0.5 ml-11 text-[12px] text-muted">The Today card and Portfolio page show $••••• until you click the eye button; percentages stay visible. Hidden amounts aren't sent to the page at all, so a screenshot or screen share can't show them.</p>
+    </div>
+  );
+  if (connector.state === 'not-set-up' && !s.sample) return privacy;
+  // The sample makes no outside requests, so it has no portal or Sync now.
+  const live = !s.sample && (s.state === 'ready' || s.state === 'needs-fixing' || s.state === 'error');
 
   return (
     <section aria-labelledby="portfolio-settings-h" className="mt-4 border-t border-line pt-3" data-testid="portfolio-settings">
@@ -102,6 +115,8 @@ export function PortfolioSettings({ connector }: { connector: ConnectorStatus })
         {s.history === 'off' && " SnapTrade's account value history is off for this key (turn it on free under Add-ons in SnapTrade's dashboard), so the chart starts the day you connected."}
         {s.history === 'on' && ' Earlier days come from SnapTrade\'s estimated value history.'}
       </p>
+
+      {privacy}
 
       {accounts.data && accounts.data.length > 0 && (
         <div className="mt-3" data-testid="portfolio-account-names">
