@@ -144,19 +144,30 @@ export const ConnectionSchema = z.object({
 });
 export type SnapConnection = z.infer<typeof ConnectionSchema>;
 
-const syncStamp = z.object({ last_successful_sync: z.string().nullish() }).nullish();
+/**
+ * A sync time. Personal keys send a plain timestamp string; the OpenAPI spec
+ * documents an object with last_successful_sync. Both become a string (or null).
+ */
+const syncStamp = z
+  .union([z.string(), z.object({ last_successful_sync: z.string().nullish() })])
+  .nullish()
+  .transform((v) => (typeof v === 'string' ? v : (v?.last_successful_sync ?? null)))
+  .catch(null);
+/** A field the hub can do without: an unexpected shape becomes null instead of failing the whole answer. */
+const optional = <T extends z.ZodType>(t: T) => t.nullish().catch(null);
+// Only kind and id are required; unknown fields are dropped.
 export const AccountSchema = z.object({
   kind: z.string(),
   id: z.string(),
-  connection_id: z.string().nullish(),
-  raw_type: z.string().nullish(),
-  is_paper: z.boolean().nullish(),
+  connection_id: optional(z.string()),
+  raw_type: optional(z.string()),
+  is_paper: optional(z.boolean()),
   // Read only to make a fingerprint for check:secrets; never stored or shown.
-  masked_account_number: z.string().nullish(),
-  institution_account_id: z.string().nullish(),
-  display_name: z.string().nullish(),
-  net_value: z.object({ amount: num, currency: z.string().nullish() }).nullish(),
-  sync_status: z.object({ positions: syncStamp, balances: syncStamp }).nullish(),
+  masked_account_number: optional(z.string()),
+  institution_account_id: optional(z.string()),
+  display_name: optional(z.string()),
+  net_value: optional(z.object({ amount: num, currency: z.string().nullish() })),
+  sync_status: optional(z.object({ positions: syncStamp, balances: syncStamp })),
 });
 export type SnapAccount = z.infer<typeof AccountSchema>;
 

@@ -8,9 +8,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createApp } from '../src/server/app.ts';
 import { MIGRATIONS_DIR } from '../src/server/config.ts';
 import {
+  AccountSchema,
   canonicalJson,
   checkRequest,
   plan,
@@ -74,7 +76,16 @@ function fakeSnapTrade() {
         institution_account_id: 'Q99887766',
         display_name: 'Example Brokerage 4321',
         net_value: { amount: total, currency: 'USD' },
-        sync_status: { positions: { last_successful_sync: '2026-12-01T14:00:00.000Z' } },
+        // The shape Personal keys really send: plain timestamp strings, plus fields the hub ignores.
+        status: 'open',
+        institution_id: '00000000-0000-4000-8000-00000000e001',
+        cash_or_margin: 'cash',
+        sync_status: {
+          transactions: { last_successful_sync: '2026-12-01', first_transaction_date: '2024-01-02', initial_sync_completed: true },
+          orders: '2026-12-01T14:00:00.000000Z',
+          positions: '2026-12-01T14:00:00.000000Z',
+          balances: '2026-12-01T14:00:00.000000Z',
+        },
       });
       const accounts = [account(ACCT, 'Individual', f.total), ...(f.twoAccounts ? [account(ACCT2, 'Roth IRA', 5_000)] : [])];
       if (p === '/accounts/all') return json({ results: [...accounts, { kind: 'deposit', id: '00000000-0000-4000-8000-00000000d001' }] });
@@ -452,6 +463,64 @@ describe('schedule', () => {
     expect(s.t.connectors.scheduledTick('snaptrade')).toBeNull();
     await s.t.connectors.sync('snaptrade');
     expect(s.fake.calls.length).toBeGreaterThan(m);
+  });
+});
+
+describe('SnapTrade answer formats', () => {
+  // Made-up values in the structure GET /accounts/all returns for a Personal key
+  // (field names and types checked against the real API; no real values).
+  const personalAnswer = {
+    results: [
+      {
+        kind: 'investment',
+        id: ACCT,
+        connection_id: CONN,
+        display_name: 'Example Brokerage 0000',
+        status: 'open',
+        masked_account_number: '****0000',
+        institution_account_id: 'Z00000000',
+        institution_id: '00000000-0000-4000-8000-00000000e001',
+        sync_status: {
+          transactions: { last_successful_sync: '2026-12-01', first_transaction_date: '2024-01-02', initial_sync_completed: true },
+          orders: '2026-12-01T14:00:00.000000Z',
+          positions: '2026-12-01T14:05:00.000000Z',
+          balances: '2026-12-01T14:06:00.000000Z',
+        },
+        raw_type: 'Individual',
+        cash_or_margin: 'cash',
+        is_paper: false,
+        net_value: { amount: 1234.5, currency: 'USD' },
+      },
+    ],
+  };
+  const parse = (v: unknown) => z.object({ results: z.array(AccountSchema) }).parse(v).results;
+
+  it("reads a Personal key's accounts answer: string sync times, extra fields dropped", () => {
+    const [a] = parse(personalAnswer);
+    expect(a.sync_status).toEqual({ positions: '2026-12-01T14:05:00.000000Z', balances: '2026-12-01T14:06:00.000000Z' });
+    expect(a.net_value).toEqual({ amount: 1234.5, currency: 'USD' });
+    expect(a).not.toHaveProperty('status');
+    expect(a).not.toHaveProperty('institution_id');
+  });
+
+  it('still reads the documented object form, and nulls or odd shapes in optional fields', () => {
+    const base = personalAnswer.results[0];
+    expect(parse({ results: [{ ...base, sync_status: { positions: { last_successful_sync: '2026-12-01T14:05:00Z' }, balances: null } }] })[0].sync_status).toEqual({ positions: '2026-12-01T14:05:00Z', balances: null });
+    const [odd] = parse({ results: [{ ...base, sync_status: { positions: 42 }, net_value: null, display_name: null, raw_type: { odd: true }, masked_account_number: null }] });
+    expect(odd.sync_status?.positions).toBeNull();
+    expect(odd.net_value).toBeNull();
+    expect(odd.raw_type).toBeNull();
+    // Only kind and id are required.
+    expect(() => parse({ results: [{ kind: 'investment' }] })).toThrow();
+  });
+
+  it('connects and syncs with that shape', async () => {
+    const s = setup();
+    await s.connect();
+    expect((await s.t.connectors.status('snaptrade')).state).toBe('connected');
+    const [row] = s.db.select().from(portfolioAccounts).all();
+    expect(row.totalValue).toBe(10_000);
+    expect(row.asOf?.toISOString()).toBe('2026-12-01T14:41:00.000Z');
   });
 });
 

@@ -191,7 +191,7 @@ export function portfolioService(deps: PortfolioDeps) {
         });
         const invested = rows.filter((r) => !r.cashEquivalent).reduce((s, r) => s + (r.marketValue ?? 0), 0);
         const total = a.net_value?.amount ?? (rows.length || cash !== null ? invested + (cash ?? 0) : null);
-        const asOfRaw = positions.data_freshness?.as_of ?? a.sync_status?.positions?.last_successful_sync ?? null;
+        const asOfRaw = positions.data_freshness?.as_of ?? a.sync_status?.positions ?? null;
         const asOf = asOfRaw && !Number.isNaN(Date.parse(asOfRaw)) ? new Date(asOfRaw) : null;
         const values = { connectionId, name: defaultAccountName(a.raw_type), cash, totalValue: total, currency, asOf, syncedAt: at };
         tx.insert(portfolioAccounts).values({ id: a.id, ...values }).onConflictDoUpdate({ target: portfolioAccounts.id, set: values }).run();
