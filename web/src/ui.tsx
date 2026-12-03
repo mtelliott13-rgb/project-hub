@@ -125,6 +125,56 @@ export function Card({ children, className = '', as: Tag = 'div', style, ...rest
   );
 }
 
+/** Height of the Today page's main-row cards (Agenda, Email): 520px on wide screens, at most 70% of the screen below that. */
+export const MAIN_CARD_HEIGHT = 'h-[min(520px,70vh)] lg:h-[520px]';
+
+/** Whether a scroll box has content hidden below its bottom edge (1px slack for fractional sizes). */
+export function hasMoreBelow(scrollTop: number, clientHeight: number, scrollHeight: number): boolean {
+  return scrollTop + clientHeight < scrollHeight - 1;
+}
+
+/**
+ * The scrolling body of a fixed-height card: fills the space under the card's
+ * header, scrolls its contents, and shows a soft fade at the bottom while
+ * there's more below. Focusable and labelled so arrow keys and Page Up/Down
+ * scroll it. Rechecks on scroll and whenever the contents change size
+ * (expanding a fold or "Show all"). The fade is static under reduced motion.
+ */
+export function ScrollArea({ label, children, testId }: { label: string; children: ReactNode; testId?: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const check = () => setMore(hasMoreBelow(el.scrollTop, el.clientHeight, el.scrollHeight));
+    check();
+    el.addEventListener('scroll', check, { passive: true });
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
+    ro?.observe(el);
+    if (inner.current) ro?.observe(inner.current);
+    return () => {
+      el.removeEventListener('scroll', check);
+      ro?.disconnect();
+    };
+  }, []);
+  return (
+    <div className="relative -mx-2 mt-1 flex min-h-0 flex-1 flex-col">
+      <div ref={box} role="region" aria-label={label} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-btn px-2 pb-2 focus-visible:outline-offset-[-2px]" data-testid={testId}>
+        <div ref={inner} className="flex flex-col">
+          {children}
+        </div>
+      </div>
+      <div
+        aria-hidden
+        className={`pointer-events-none absolute inset-x-0 bottom-0 h-10 rounded-b-btn bg-gradient-to-t from-card to-transparent transition-opacity duration-200 motion-reduce:transition-none ${more ? 'opacity-100' : 'opacity-0'}`}
+        data-testid={testId ? `${testId}-fade` : undefined}
+        data-more={more ? 'true' : 'false'}
+      />
+    </div>
+  );
+}
+
 type Tone = 'live' | 'warn' | 'neutral' | 'accent' | 'danger' | 'idle';
 const toneClass: Record<Tone, string> = {
   live: 'bg-live-bg text-live',

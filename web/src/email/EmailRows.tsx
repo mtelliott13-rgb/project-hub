@@ -84,7 +84,9 @@ function CorrectionMenu({ m, sender }: { m: EmailDto; sender: string }) {
   };
   useEffect(() => {
     if (!open) return;
-    box.current?.querySelector<HTMLButtonElement>('[role=menuitem]')?.focus();
+    // In a scrolling card the menu can open past the bottom edge: bring all of it into view.
+    box.current?.querySelector('[role=menu]')?.scrollIntoView?.({ block: 'nearest' });
+    box.current?.querySelector<HTMLButtonElement>('[role=menuitem]')?.focus({ preventScroll: true });
     const away = (e: globalThis.MouseEvent) => !box.current?.contains(e.target as Node) && close();
     addEventListener('mousedown', away);
     return () => removeEventListener('mousedown', away);
