@@ -57,12 +57,12 @@ export type PortfolioView = {
    */
   series: { date: string; v: number; est: boolean; ok: boolean; r: number }[];
   seriesKind: 'dollars' | 'index';
-  /** Net deposits (+) or withdrawals (−) per day on the chart; amount null while hidden. */
-  flows: { date: string; dir: 'in' | 'out'; amount: number | null }[];
+  /** Net deposits (+) or withdrawals (−) per day on the chart; amount null while hidden. est: includes an estimated share transfer. */
+  flows: { date: string; dir: 'in' | 'out'; amount: number | null; est: boolean }[];
   /** Whether SnapTrade's transactions have been read yet (until then nothing is taken out). */
   flowsRead: boolean;
   /** Per range: value change, net deposits, dividends and gain (dollars, null while hidden) and the time-weighted return. */
-  stats: Partial<Record<Range, { from: string; valueChange: number | null; netDeposits: number | null; dividends: number | null; gain: number | null; twr: number | null }>>;
+  stats: Partial<Record<Range, { from: string; valueChange: number | null; netDeposits: number | null; dividends: number | null; gain: number | null; twr: number | null; estimated: boolean }>>;
   /** Top 3 holdings by price move since the last price from before today, largest first. */
   movers: { symbol: string; description: string | null; pct: number; since: string }[];
   holdings: HoldingView[];
@@ -166,11 +166,16 @@ export function buildView(input: ViewInput): PortfolioView {
   const flowsOut = [...daily.entries()]
     .filter(([date, amount]) => first !== undefined && date >= first && Math.abs(amount) >= 0.005)
     .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([date, amount]) => ({ date, dir: amount > 0 ? ('in' as const) : ('out' as const), amount: hide(round(amount, 2)) }));
+    .map(([date, amount]) => ({
+      date,
+      dir: amount > 0 ? ('in' as const) : ('out' as const),
+      amount: hide(round(amount, 2)),
+      est: flows.some((f) => f.date === date && f.estimated && ids.includes(f.accountId) && f.kind !== 'dividend'),
+    }));
   const stats: PortfolioView['stats'] = {};
   for (const r of RANGES) {
     const st = periodStats(series, index, flows, ids, rangeStart(r, now));
-    if (st) stats[r] = { from: st.from, valueChange: hide(round(st.valueChange, 2)), netDeposits: hide(round(st.netDeposits, 2)), dividends: hide(round(st.dividends, 2)), gain: hide(round(st.gain, 2)), twr: st.twr === null ? null : round(st.twr, 2) };
+    if (st) stats[r] = { from: st.from, valueChange: hide(round(st.valueChange, 2)), netDeposits: hide(round(st.netDeposits, 2)), dividends: hide(round(st.dividends, 2)), gain: hide(round(st.gain, 2)), twr: st.twr === null ? null : round(st.twr, 2), estimated: st.estimated };
   }
 
   const rows = holdingRows(shown, input.positions);

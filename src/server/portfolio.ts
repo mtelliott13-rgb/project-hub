@@ -260,7 +260,10 @@ export function portfolioService(deps: PortfolioDeps) {
     if (get(S.flowsAt) === today || accountIds.length === 0) return;
     try {
       for (const id of accountIds) {
-        const rows = (await client.transactions(id)).map((t, i) => flowRow(id, t, i)).filter((r): r is NonNullable<typeof r> => r !== null);
+        // Today's price, only as the last resort for an unpriced share transfer (and then marked as an estimate).
+        const held = db.select().from(portfolioPositions).where(eq(portfolioPositions.accountId, id)).all();
+        const todayPrice = (symbol: string) => held.find((p) => p.symbol === symbol)?.price ?? null;
+        const rows = (await client.transactions(id)).map((t, i) => flowRow(id, t, i, todayPrice)).filter((r): r is NonNullable<typeof r> => r !== null);
         db.transaction((tx) => {
           tx.delete(portfolioFlows).where(eq(portfolioFlows.accountId, id)).run();
           for (const r of rows) tx.insert(portfolioFlows).values(r).onConflictDoNothing().run();
@@ -356,17 +359,46 @@ export function markerHash(key: Buffer, value: string): string {
 
 /**
  * One SnapTrade transaction as a stored flow, or null if it isn't one. Signed:
- * positive into the account. Only kind, date, amount and currency are kept.
+ * positive into the account. Only kind, date, amount, currency and whether the
+ * value is an estimate are kept.
+ *
+ * A share transfer is valued at the transfer date's price whenever SnapTrade
+ * gives it: units × the transaction's own price (checked against the amount
+ * when both are there). With an amount but no price, the amount is used and
+ * marked as an estimate, since its basis can't be checked. Only with neither
+ * is today's price used (`todayPrice`, for shares still held), also marked.
  */
-export function flowRow(accountId: string, t: SnapTransaction, index: number) {
-  const kind = ({ CONTRIBUTION: 'deposit', WITHDRAWAL: 'withdrawal', DIVIDEND: 'dividend', TRANSFER: 'transfer', EXTERNAL_ASSET_TRANSFER_IN: 'transfer', EXTERNAL_ASSET_TRANSFER_OUT: 'transfer' } as const)[t.type as 'CONTRIBUTION'];
+export function flowRow(accountId: string, t: SnapTransaction, index: number, todayPrice: (symbol: string) => number | null = () => null) {
+  const kinds: Record<string, 'deposit' | 'withdrawal' | 'dividend' | 'transfer' | undefined> = { CONTRIBUTION: 'deposit', WITHDRAWAL: 'withdrawal', DIVIDEND: 'dividend', TRANSFER: 'transfer', EXTERNAL_ASSET_TRANSFER_IN: 'transfer', EXTERNAL_ASSET_TRANSFER_OUT: 'transfer' };
+  const kind = kinds[t.type];
   const date = t.date?.slice(0, 10);
   if (!kind || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  // An asset transfer may carry its value only as units × price.
-  let amount = t.amount && t.amount !== 0 ? t.amount : t.units !== null && t.price !== null ? t.units * t.price : null;
+  const given = t.amount !== null && Number.isFinite(t.amount) && t.amount !== 0 ? t.amount : null;
+  const units = t.units !== null && t.units !== 0 ? t.units : null;
+  const txPrice = t.price !== null && t.price > 0 ? t.price : null;
+  let amount: number | null = null;
+  let estimated = false;
+  if (kind !== 'transfer' || units === null) {
+    // Cash: SnapTrade's amount is the amount.
+    amount = given;
+  } else if (txPrice !== null) {
+    // Shares, priced on the transfer date.
+    amount = given !== null && Math.abs(Math.abs(given) - Math.abs(units * txPrice)) <= Math.max(0.02, Math.abs(given) * 0.001) ? given : units * txPrice;
+  } else if (given !== null) {
+    amount = given;
+    estimated = true;
+  } else {
+    const p = t.instrument?.symbol ? todayPrice(t.instrument.symbol) : null;
+    if (p !== null) {
+      amount = units * p;
+      estimated = true;
+    }
+  }
   if (amount === null || !Number.isFinite(amount) || amount === 0) return null;
   if (t.type === 'WITHDRAWAL' || t.type === 'EXTERNAL_ASSET_TRANSFER_OUT') amount = -Math.abs(amount);
   if (t.type === 'CONTRIBUTION' || t.type === 'EXTERNAL_ASSET_TRANSFER_IN' || t.type === 'DIVIDEND') amount = Math.abs(amount);
+  // A plain TRANSFER takes its direction from the units when it was priced from them.
+  if (t.type === 'TRANSFER' && units !== null && given === null) amount = Math.sign(units) * Math.abs(amount);
   const id = t.transaction_id?.slice(0, 80) || crypto.createHash('sha256').update(`${t.type}|${date}|${amount}|${index}`).digest('hex').slice(0, 32);
-  return { accountId, id, date, kind, amount, currency: t.priced_in?.code ?? 'USD' };
+  return { accountId, id, date, kind, amount, currency: t.priced_in?.code ?? 'USD', estimated };
 }

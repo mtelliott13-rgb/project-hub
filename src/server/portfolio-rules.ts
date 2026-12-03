@@ -153,7 +153,7 @@ export function fromFirstPositive<T extends { value: number }>(series: T[]): T[]
 
 // ---- Deposits and withdrawals ----
 
-export type FlowLike = { accountId: string; date: string; kind: 'deposit' | 'withdrawal' | 'transfer' | 'dividend'; amount: number };
+export type FlowLike = { accountId: string; date: string; kind: 'deposit' | 'withdrawal' | 'transfer' | 'dividend'; amount: number; estimated?: boolean };
 /** Money moving in or out (deposits, withdrawals, transfers). Dividends are income: part of the gain, not a flow. */
 export const isExternal = (f: FlowLike) => f.kind !== 'dividend';
 
@@ -193,6 +193,8 @@ export type PeriodStats = {
   gain: number;
   /** Time-weighted return in %, or null when the starting value is under MIN_BASE. */
   twr: number | null;
+  /** A flow in the period has an estimated value (a share transfer SnapTrade didn't price on its date). */
+  estimated: boolean;
 };
 
 /** Stats from the first point on or after `start` (or the first point) to the last. */
@@ -214,6 +216,7 @@ export function periodStats(series: { date: string; value: number }[], index: nu
     dividends,
     gain: valueChange - netDeposits,
     twr: a.value >= MIN_BASE ? (index[index.length - 1] / index[i] - 1) * 100 : null,
+    estimated: inPeriod.some((f) => isExternal(f) && f.estimated === true),
   };
 }
 

@@ -251,6 +251,7 @@ export const TransactionsSchema = z.object({
       price: num,
       units: num,
       priced_in: optional(z.object({ kind: z.string().nullish(), code: z.string().nullish() })),
+      instrument: optional(z.object({ symbol: z.string().nullish() })),
     }),
   ),
   pagination: optional(z.object({ offset: num, limit: num, total: num })),

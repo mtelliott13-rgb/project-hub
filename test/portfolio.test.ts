@@ -594,7 +594,7 @@ describe('deposits, withdrawals and dividends (account transactions)', () => {
       { date: '2026-11-20', kind: 'transfer', amount: 400 },
       { date: '2026-11-25', kind: 'withdrawal', amount: -200 },
     ]);
-    expect(Object.keys(rows[0]).sort()).toEqual(['accountId', 'amount', 'currency', 'date', 'id', 'kind']);
+    expect(Object.keys(rows[0]).sort()).toEqual(['accountId', 'amount', 'currency', 'date', 'estimated', 'id', 'kind']);
     // Same day: not asked again.
     await s.t.connectors.sync('snaptrade');
     expect(s.fake.calls.filter((c) => c.path.endsWith('/transactions'))).toHaveLength(3);
@@ -614,8 +614,44 @@ describe('deposits, withdrawals and dividends (account transactions)', () => {
     expect(t('TRANSFER', 0, -3, 10)?.amount).toBe(-30);
     expect(t('DIVIDEND', 5)).toMatchObject({ kind: 'dividend', amount: 5 });
     expect(t('BUY', -100)).toBeNull();
+    expect(t('CONTRIBUTION', 100)?.estimated).toBe(false);
     expect(t('CONTRIBUTION', 0)).toBeNull();
     expect(flowRow(ACCT, { transaction_id: null, type: 'CONTRIBUTION', date: null, amount: 1, units: 0, price: null, priced_in: null }, 0)).toBeNull();
+  });
+});
+
+describe('valuing a share transfer', () => {
+  const t = (amount: number | null, units: number, price: number | null, held: number | null = null) =>
+    flowRow(ACCT, { transaction_id: 'x', type: 'TRANSFER', date: '2026-11-20T00:00:00Z', amount, units, price, priced_in: null, instrument: { symbol: 'ZWID' } }, 0, (s) => (s === 'ZWID' ? held : null));
+
+  it("uses the transfer date's price whenever SnapTrade gives it", () => {
+    // Amount and price agree: the amount, exact.
+    expect(t(400, 4, 100, 150)).toMatchObject({ amount: 400, estimated: false });
+    // They disagree: units × the transaction's price (the transfer date), not today's.
+    expect(t(999, 4, 100, 150)).toMatchObject({ amount: 400, estimated: false });
+    // No amount: units × the transaction's price.
+    expect(t(0, 4, 100, 150)).toMatchObject({ amount: 400, estimated: false });
+  });
+
+  it("marks it as an estimate when the transfer date's price isn't given", () => {
+    // An amount with no price: used, but its basis can't be checked.
+    expect(t(400, 4, null, 150)).toMatchObject({ amount: 400, estimated: true });
+    // Neither: today's price, only for shares still held, and marked.
+    expect(t(null, 4, null, 150)).toMatchObject({ amount: 600, estimated: true });
+    expect(t(null, 4, null, null)).toBeNull();
+    // Shares going out the same way.
+    expect(t(null, -4, null, 150)).toMatchObject({ amount: -600, estimated: true });
+  });
+
+  it('carries the estimate to the page: hollow dot, ≈ figures and a note', async () => {
+    const s = setup();
+    s.fake.transactions = [{ transaction_id: 't1', type: 'TRANSFER', date: '2026-11-29T00:00:00Z', amount: '400', units: '4', price: null, priced_in: null, instrument: { symbol: 'ZWID' } }];
+    s.fake.historyEnabled = true;
+    await s.connect();
+    const v = JSON.parse(await (await s.app.request(`${HUB}/api/portfolio`, { headers: PAGE_GET })).text()).view;
+    expect(v.flows).toEqual([{ date: '2026-11-29', dir: 'in', amount: null, est: true }]);
+    expect(v.stats.All.estimated).toBe(true);
+    expect(s.db.select().from(portfolioFlows).all()[0]).toMatchObject({ kind: 'transfer', amount: 400, estimated: true });
   });
 });
 
@@ -685,7 +721,7 @@ describe('gain excluding deposits', () => {
     const hidden = await (await s.app.request(`${HUB}/api/portfolio`, { headers: PAGE_GET })).text();
     const v = JSON.parse(hidden).view;
     expect(v.flowsRead).toBe(true);
-    expect(v.flows).toEqual([{ date: '2026-11-29', dir: 'in', amount: null }]);
+    expect(v.flows).toEqual([{ date: '2026-11-29', dir: 'in', amount: null, est: false }]);
     expect(v.series.find((p: { date: string }) => p.date === '2026-11-28').est).toBe(true);
     expect(v.series.at(-1).est).toBe(false);
     for (const r of ['1M', '3M', 'YTD', 'All']) for (const k of ['valueChange', 'netDeposits', 'dividends', 'gain']) expect(v.stats[r][k], `${r}.${k}`).toBeNull();

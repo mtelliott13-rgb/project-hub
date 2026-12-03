@@ -194,7 +194,7 @@ function useWidth<T extends HTMLElement>(fallback: number): [React.RefObject<T |
 }
 
 /** faded: drawn as a lighter dashed line from the previous point (an estimate). marker: a small dot for money in or out that day. */
-export type LinePoint = { key: string; y: number; xLabel: string; ariaLabel: string; faded?: boolean; marker?: 'in' | 'out'; markerTitle?: string };
+export type LinePoint = { key: string; y: number; xLabel: string; ariaLabel: string; faded?: boolean; marker?: 'in' | 'out'; markerHollow?: boolean; markerTitle?: string };
 
 /**
  * A line chart with a y axis, a few x labels, a hover crosshair and points you
@@ -300,7 +300,16 @@ export function LineChart({ points, formatY, label, onActive, height = 240 }: { 
         {solid && <path d={solid} fill="none" stroke="var(--color-accent)" strokeWidth={2.25} strokeLinejoin="round" strokeLinecap="round" style={{ opacity: mounted ? 1 : 0, transition: 'opacity 0.8s' }} aria-hidden />}
         {points.map((p, i) =>
           p.marker ? (
-            <circle key={`m${p.key}`} cx={x(i)} cy={y(p.y)} r={3.5} fill={p.marker === 'in' ? 'var(--color-live)' : 'var(--color-chart-chats)'} stroke="var(--color-card)" strokeWidth={1.5} aria-hidden>
+            <circle
+              key={`m${p.key}`}
+              cx={x(i)}
+              cy={y(p.y)}
+              r={3.5}
+              fill={p.markerHollow ? 'var(--color-card)' : p.marker === 'in' ? 'var(--color-live)' : 'var(--color-chart-chats)'}
+              stroke={p.markerHollow ? (p.marker === 'in' ? 'var(--color-live)' : 'var(--color-chart-chats)') : 'var(--color-card)'}
+              strokeWidth={1.5}
+              aria-hidden
+            >
               {p.markerTitle && <title>{p.markerTitle}</title>}
             </circle>
           ) : null,

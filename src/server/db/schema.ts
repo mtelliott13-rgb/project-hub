@@ -390,6 +390,11 @@ export const portfolioFlows = sqliteTable(
     /** Signed: positive into the account, negative out of it. */
     amount: real('amount').notNull(),
     currency: text('currency').notNull().default('USD'),
+    /**
+     * The value is an estimate: a share transfer SnapTrade didn't price on its
+     * date (an amount with no price, or valued at today's price).
+     */
+    estimated: integer('estimated', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [primaryKey({ columns: [t.accountId, t.id] })],
 );

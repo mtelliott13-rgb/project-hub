@@ -217,7 +217,7 @@ describe('estimates, deposits and small starting values on the page', () => {
   // SnapTrade's estimate: negative before the first deposit, then $20, then a deposit.
   const est = (n: number, v: number): PortfolioSnapshot => ({ ...snapshot(A1, n, v), source: 'snaptrade' });
   const snaps = [est(6, -75.31), est(5, -12.5), est(4, 20.02), est(3, 1020.02), snapshot(A1, 2, 1080.4), snapshot(A1, 1, 1100.9), snapshot(A1, 0, 1122.6)];
-  const flows = [{ accountId: A1, id: 'f1', date: day(3), kind: 'deposit' as const, amount: 1000, currency: 'USD' }];
+  const flows = [{ accountId: A1, id: 'f1', date: day(3), kind: 'deposit' as const, amount: 1000, currency: 'USD', estimated: false }];
   const acct = [account(A1, 'Individual', 1122.6, 0)];
   const lowView = (reveal: boolean) => buildView({ accounts: acct, positions: [], snapshots: snaps, prices: [], flows, flowsRead: true, now: NOW, reveal });
 
@@ -240,6 +240,14 @@ describe('estimates, deposits and small starting values on the page', () => {
     expect(html).toContain('Deposit');
     expect(html).toContain('stroke-dasharray="4 3"');
     expect(html).not.toContain('1,000');
+  });
+
+  it('an estimated share transfer shows as ≈ with a note and a hollow dot', () => {
+    const v = buildView({ accounts: acct, positions: [], snapshots: snaps, prices: [], flows: [{ ...flows[0], kind: 'transfer', estimated: true }], flowsRead: true, now: NOW, reveal: true });
+    const html = render(<PortfolioPageView status={STATUS} view={v} shown toggle={() => {}} account={null} setAccount={() => {}} />);
+    expect(html).toContain('≈');
+    expect(html).toContain('price on its date, so its value is an estimate');
+    expect(html).toContain('Estimated share transfer');
   });
 
   it('the Today card says the change excludes deposits', () => {

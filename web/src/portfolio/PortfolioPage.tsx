@@ -118,6 +118,14 @@ function Stat({ label, children, testId }: { label: string; children: React.Reac
   );
 }
 
+/** "≈" before a figure that includes an estimate. */
+const Approx = () => (
+  <span title="Includes an estimate">
+    <span aria-hidden>≈ </span>
+    <span className="sr-only">about </span>
+  </span>
+);
+
 /** Value change, net deposits, and the gain excluding deposits ($ and time-weighted %), for the chart's range. */
 function PeriodRow({ view, range }: { view: PortfolioView; range: Range }) {
   const st = view.stats[range];
@@ -132,9 +140,11 @@ function PeriodRow({ view, range }: { view: PortfolioView; range: Range }) {
           <Money v={st.valueChange} signed />
         </Stat>
         <Stat label="Net deposits">
+          {st.estimated && <Approx />}
           <Money v={st.netDeposits} signed />
         </Stat>
         <Stat label="Gain excluding deposits">
+          {st.estimated && <Approx />}
           <Money v={st.gain} signed />
         </Stat>
         <Stat label="Time-weighted return" testId="portfolio-twr">
@@ -143,6 +153,7 @@ function PeriodRow({ view, range }: { view: PortfolioView; range: Range }) {
       </div>
       <p className="mt-2 text-[12px] text-muted">
         {st.twr === null && `No return %: on ${dayLabel(st.from)} ${LOW_BASE_NOTE}. `}
+        {st.estimated && "≈ Net deposits include a share transfer SnapTrade didn't price on its date, so its value is an estimate. "}
         {!view.flowsRead && "Deposits haven't been read from SnapTrade yet, so for now they count as gains. "}
         {st.dividends !== null && st.dividends > 0.005 && `Includes ${money(st.dividends)} in dividends. `}
         Deposits come from SnapTrade's daily copy, so one made today may count as a gain until tomorrow.
@@ -165,7 +176,7 @@ function ValueCard({ view, shown, range, setRange }: { view: PortfolioView; show
   const yOf = (p: (typeof points)[number]) => (index ? (rebase ? (p.r / rebase.r - 1) * 100 : 0) : p.v);
   const flowOn = new Map(view.flows.map((f) => [f.date, f]));
   const from = base ? dayLabel(base.date) : '';
-  const flowText = (f: PortfolioView['flows'][number]) => `${f.dir === 'in' ? 'Deposit' : 'Withdrawal'}${f.amount === null ? '' : ` ${money(Math.abs(f.amount))}`}`;
+  const flowText = (f: PortfolioView['flows'][number]) => `${f.dir === 'in' ? 'Deposit' : 'Withdrawal'}${f.amount === null ? '' : ` ${f.est ? '≈' : ''}${money(Math.abs(f.amount))}`}${f.est ? ' (includes an estimated share transfer)' : ''}`;
   const linePoints: LinePoint[] = points.map((p) => {
     const f = flowOn.get(p.date);
     const ret = twrSince(p);
@@ -175,6 +186,7 @@ function ValueCard({ view, shown, range, setRange }: { view: PortfolioView; show
       xLabel: dayLabel(p.date),
       faded: p.est,
       marker: f?.dir,
+      markerHollow: f?.est,
       markerTitle: f && `${dayLabel(p.date)}: ${flowText(f)}`,
       ariaLabel: `${dayLabel(p.date)}: ${index ? 'amount hidden' : money(p.v)}, return ${ret === null ? '—' : pct(ret)} since ${from}${p.est ? ', SnapTrade estimate' : ''}${f ? `, ${flowText(f)}` : ''}`,
     };
@@ -245,6 +257,12 @@ function ValueCard({ view, shown, range, setRange }: { view: PortfolioView; show
             <li className="flex items-center gap-1.5">
               <span aria-hidden className="inline-block size-2 rounded-full bg-live" />
               Deposit
+            </li>
+          )}
+          {points.some((p) => flowOn.get(p.date)?.est) && (
+            <li className="flex items-center gap-1.5">
+              <span aria-hidden className="inline-block size-2 rounded-full border-[1.5px] border-live" />
+              Estimated share transfer
             </li>
           )}
           {view.flows.some((f) => f.dir === 'out') && (
