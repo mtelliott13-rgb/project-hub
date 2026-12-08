@@ -1,6 +1,6 @@
 // What the Email card and the project Email section derive from messages.
 // Pure, so it's tested in test/email-ui.test.ts.
-import type { EmailDto } from '../api.ts';
+import type { EmailClaudeStats, EmailDto } from '../api.ts';
 
 const newest = (a: EmailDto, b: EmailDto) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt);
 
@@ -37,3 +37,20 @@ export function projectEmailSummary(messages: EmailDto[]): string {
 
 /** The sender as shown: the name, else the address. */
 export const senderOf = (m: EmailDto) => m.from.name || m.from.address;
+
+/**
+ * The Settings line for Claude sorting, counts only: "Claude sorted 120 · 0 waiting · last run 11:40",
+ * or "… · last run failed at 11:40 (timed out), trying again at 11:50".
+ */
+export function claudeSortLine(c: EmailClaudeStats, clock: (iso: string) => string): string {
+  const parts = [`Claude sorted ${c.sorted}`];
+  if (c.waiting !== null) parts.push(`${c.waiting} waiting`);
+  const r = c.lastRun;
+  // No run recorded yet: say so only while something is waiting for one.
+  if (!r) {
+    if (c.waiting !== 0) parts.push('not run yet');
+  }
+  else if (r.ok) parts.push(`last run ${clock(r.at)}`);
+  else parts.push(`last run failed at ${clock(r.at)}${r.error ? ` (${r.error})` : ''}${r.retryAt ? `, trying again at ${clock(r.retryAt)}` : ''}`);
+  return parts.join(' · ');
+}

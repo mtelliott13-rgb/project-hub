@@ -26,6 +26,8 @@ import {
   type FieldStatus,
 } from './api.ts';
 import { ago, Card, Pill, PrimaryButton, SoftButton, Switch } from './ui.tsx';
+import { claudeSortLine } from './email/model.ts';
+import { clock } from './today/model.ts';
 import { PortfolioSettings } from './portfolio/PortfolioSettings.tsx';
 
 /** The status pill: words and an icon, never colour alone. */
@@ -607,6 +609,11 @@ function ClaudeSortSetting({ s, onChange, busy }: { s: EmailStatus; onChange: (v
       <p className="mt-1 text-[12px] text-muted" data-testid="email-claude-via">
         {via ? `It goes ${via}, following the Quick-add parser setting below.` : 'The Quick-add parser below is set to None, so nothing is sent and unsorted mail stays in Other.'}
       </p>
+      {s.claudeSort && via && s.claude && !s.sample && (
+        <p className={`mt-1 text-[12px] ${s.claude.lastRun && !s.claude.lastRun.ok ? 'text-warn' : 'text-muted'}`} data-testid="email-claude-status" role="status">
+          {claudeSortLine(s.claude, clock)}
+        </p>
+      )}
     </div>
   );
 }

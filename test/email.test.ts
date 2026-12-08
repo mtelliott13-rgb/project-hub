@@ -15,13 +15,13 @@ import { CALENDAR_SCOPE, GMAIL_SCOPE, googleConnector } from '../src/server/conn
 import { googleCalendarBackend } from '../src/server/connectors/google-calendar.ts';
 import { openDb } from '../src/server/db/index.ts';
 import { emailContacts, emailCorrections, emailMessages, settings } from '../src/server/db/schema.ts';
-import type { EmailService } from '../src/server/email.ts';
+import { SORT_BACKOFF_MAX_MS, SORT_BACKOFF_MS, SORT_STRIKES, type EmailService } from '../src/server/email.ts';
 import { addressesIn, companyTokens, cutSnippet, isSchoolAddress, mainLabel, matchesApplication, parseFrom, sortEmail, type AppRef, type SortInput } from '../src/server/email-rules.ts';
 import { checkSortAnswer, PRIORITY_DESCRIPTION, SORT_JSON_SCHEMA } from '../src/server/email-sort.ts';
 import type { Runner } from '../src/server/quick-add.ts';
 import { execFileSync } from 'node:child_process';
 import { localPersonal, notAtHead } from '../scripts/check-secrets.ts';
-import { setSetting } from '../src/server/settings.ts';
+import { getSetting, setSetting } from '../src/server/settings.ts';
 import { HUB, PAGE_GET, testDeps } from './helpers.ts';
 
 const dirs: string[] = [];
@@ -73,6 +73,8 @@ function fakeGoogle() {
       if (p === '/messages') {
         const q = u.searchParams.get('q') ?? '';
         const box = q.startsWith('in:sent') ? g.sent : g.inbox;
+        // Like Gmail with a fields mask: no matches is 204 No Content with an empty body.
+        if (box.length === 0) return new Response(null, { status: 204, headers: { 'Content-Type': 'application/json; charset=UTF-8' } });
         return json({ messages: box.map((m) => ({ id: m.id, threadId: `t-${m.id}` })) });
       }
       if (p === '/history') return g.history ? json(g.history.body ?? {}, g.history.status ?? 200) : json({ historyId: g.historyId });
@@ -97,7 +99,7 @@ function fakeGoogle() {
   return g;
 }
 
-function setup(opts: { applications?: () => AppRef[]; sortRunner?: Runner } = {}) {
+function setup(opts: { applications?: () => AppRef[]; sortRunner?: Runner; now?: () => Date } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'project-hub-email-'));
   dirs.push(dir);
   const db = openDb(path.join(dir, 'hub.db'), MIGRATIONS_DIR);
@@ -119,6 +121,7 @@ function setup(opts: { applications?: () => AppRef[]; sortRunner?: Runner } = {}
     calendarBackend: (reg) => googleCalendarBackend(reg, google),
     applications: opts.applications,
     sortRunner: opts.sortRunner,
+    now: opts.now,
     gmailBackend: (reg) =>
       googleGmailBackend(reg, google, {
         sleep: async (ms) => {
@@ -359,6 +362,20 @@ describe('people I have written to', () => {
     const dump = JSON.stringify(s.db.select().from(emailContacts).all()) + JSON.stringify(s.db.select().from(settings).all());
     expect(dump).not.toMatch(/ada@|bob@/i);
     expect(await s.email.hash('ADA@example.com ')).toBe(hmac('ada@example.com'));
+  });
+  it('treats a Sent search with no matches (Gmail answers 204, empty body) as nothing new, not a failure', async () => {
+    const s = setup();
+    s.fake.sent = [{ id: 's1', labels: ['SENT'], from: 'me@example.com', subject: 'Hi', snippet: '', to: 'ada@example.com' }];
+    await enableEmail(s);
+    await connect(s);
+    expect(s.db.select().from(emailContacts).all()).toHaveLength(1);
+    // A day later: the incremental search (in:sent after:…) finds nothing.
+    const before = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    setSetting(s.db, 'email.contacts-at', before);
+    s.fake.sent = [];
+    await s.email.refreshContacts(true);
+    expect(Date.parse(getSetting(s.db, 'email.contacts-at') as string)).toBeGreaterThan(Date.parse(before));
+    expect(s.db.select().from(emailContacts).all()).toHaveLength(1);
   });
 });
 
@@ -653,26 +670,105 @@ describe('Claude sorting', () => {
     expect(Object.values(rows(s)).every((r) => r.reason === 'Claude: chit-chat')).toBe(true);
   });
 
-  it('a failed batch is tried again next time, then left as Other', async () => {
-    let fail = true;
-    const claude = fakeClaude((ids) => ({ results: ids.map((id) => ({ id, bucket: 'priority', reason: 'friend', confidence: 0.9 })) }));
-    const run: Runner = async (...a) => {
-      if (fail) throw Object.assign(new Error('timed out'), { timedOut: true });
-      return claude.run(...a);
-    };
-    const s = setup({ sortRunner: run });
+  /** One message the rules don't decide, Claude switched on after the first sync, and a clock the test moves. */
+  async function failing(run: Runner) {
+    let t = Date.now();
+    const clock = { now: () => new Date(t), advance: (ms: number) => (t += ms) };
+    const s = setup({ sortRunner: run, now: clock.now });
     s.fake.inbox = [{ id: 'c1', labels: ['INBOX'], from: 'a@example.com', subject: 'x', snippet: 'y' }];
     await enableEmail(s);
     await connect(s);
-    // Switched on after the sync, so this is the first attempt.
     setSetting(s.db, 'email.claude-sort', true);
-    await s.email.classifyPending();
-    expect(rows(s).c1.classifiedAt).toBeNull();
-    await s.email.classifyPending();
-    expect(rows(s).c1).toMatchObject({ bucket: 'other', classifiedAt: expect.any(Date) });
+    return { s, clock };
+  }
+  const answers = fakeClaude((ids) => ({ results: ids.map((id) => ({ id, bucket: 'priority', reason: 'friend', confidence: 0.9 })) }));
+
+  it('an outage never marks mail: it backs off (10, 20 … min) and sorts once Claude answers', async () => {
+    let fail = true;
+    let calls = 0;
+    const run: Runner = async (...a) => {
+      calls++;
+      if (fail) throw Object.assign(new Error('timed out'), { timedOut: true });
+      return answers.run(...a);
+    };
+    const { s, clock } = await failing(run);
+    for (let i = 0; i < 5; i++) {
+      await s.email.classifyPending();
+      expect(rows(s).c1.classifiedAt).toBeNull();
+      // Backing off: no call until the wait is over.
+      await s.email.classifyPending();
+      clock.advance(SORT_BACKOFF_MS * 2 ** i + 1);
+    }
+    expect(calls).toBe(5);
+    const st = s.email.status().claude!;
+    expect(st).toMatchObject({ sorted: 0, waiting: 1, lastRun: { ok: false, error: 'timed out', sorted: 0 } });
+    expect(Date.parse(st.lastRun!.retryAt!)).toBeGreaterThan(Date.parse(st.lastRun!.at));
     fail = false;
     await s.email.classifyPending();
-    expect(claude.calls).toHaveLength(0);
+    expect(rows(s).c1).toMatchObject({ bucket: 'priority', source: 'claude', classifiedAt: expect.any(Date) });
+    expect(s.email.status().claude).toMatchObject({ sorted: 1, waiting: 0, lastRun: { ok: true, error: null, sorted: 1, retryAt: null } });
+  });
+
+  it('caps the wait at 6 hours, and Sync now or switching Claude on retries straight away', async () => {
+    let calls = 0;
+    const run: Runner = async () => {
+      calls++;
+      throw Object.assign(new Error('timed out'), { timedOut: true });
+    };
+    const { s, clock } = await failing(run);
+    for (let i = 0; i < 8; i++) {
+      await s.email.classifyPending();
+      clock.advance(SORT_BACKOFF_MAX_MS + 1);
+    }
+    expect(calls).toBe(8);
+    await s.email.classifyPending();
+    expect(calls).toBe(9);
+    await s.email.classifyPending();
+    expect(calls).toBe(9);
+    s.email.retrySorting();
+    await s.email.classifyPending();
+    expect(calls).toBe(10);
+    await s.req('/api/email/settings', { method: 'PUT', headers: PAGE_WRITE, body: JSON.stringify({ claudeSort: true }) });
+    await s.email.classifyPending();
+    expect(calls).toBe(11);
+  });
+
+  it('a message whose answers keep coming back broken is left as Other after 3 tries', async () => {
+    let calls = 0;
+    const run: Runner = async () => {
+      calls++;
+      return 'not json';
+    };
+    const { s, clock } = await failing(run);
+    for (let i = 0; i < SORT_STRIKES; i++) {
+      expect(rows(s).c1.classifiedAt).toBeNull();
+      await s.email.classifyPending();
+      clock.advance(SORT_BACKOFF_MAX_MS + 1);
+    }
+    expect(rows(s).c1).toMatchObject({ bucket: 'other', classifiedAt: expect.any(Date) });
+    await s.email.classifyPending();
+    expect(calls).toBe(SORT_STRIKES);
+    expect(s.email.status().claude).toMatchObject({ waiting: 0, lastRun: { ok: false, error: 'not JSON' } });
+  });
+
+  it('sorts mail that was already cached when Claude is switched on, and status counts it', async () => {
+    const claude = fakeClaude((ids) => ({ results: ids.map((id) => ({ id, bucket: 'low', reason: 'newsletter', confidence: 0.9 })) }));
+    const s = setup({ sortRunner: claude.run });
+    s.fake.inbox = [
+      { id: 'k1', labels: ['INBOX'], from: 'a@example.com', subject: 'x', snippet: 'y' },
+      { id: 'k2', labels: ['INBOX'], from: 'b@example.org', subject: 'x', snippet: 'y' },
+      { id: 'k3', labels: ['INBOX', 'CATEGORY_PROMOTIONS'], from: 'c@example.net', subject: 'x', snippet: 'y' },
+    ];
+    await enableEmail(s);
+    await connect(s);
+    // Cached before Claude was on: nothing asked yet, two waiting (the Promotions one is the rules').
+    expect(s.email.status().claude).toMatchObject({ sorted: 0, waiting: 2, lastRun: null });
+    await s.req('/api/email/settings', { method: 'PUT', headers: PAGE_WRITE, body: JSON.stringify({ claudeSort: true }) });
+    await s.email.classifyPending();
+    expect(claude.calls).toHaveLength(1);
+    expect(s.email.status().claude).toMatchObject({ sorted: 2, waiting: 0, lastRun: { ok: true, sorted: 2 } });
+    // The status holds counts and times only.
+    expect(JSON.stringify(s.email.status().claude)).not.toMatch(/example|newsletter/);
   });
 
   it('with the parser set to None, nothing goes to Claude', async () => {

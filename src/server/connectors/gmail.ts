@@ -199,7 +199,10 @@ export function googleGmailBackend(registry: ConnectorRegistry, g: GoogleConnect
       throw new ConnectorError('http', `Gmail answered ${res.status}.`);
     }
   }
+  // A list with no matches comes back as 204 No Content (empty body) when a
+  // fields mask is used: that's "nothing", not a broken answer.
   const json = async (res: Response) => {
+    if (res.status === 204) return {};
     try {
       return await res.json();
     } catch {

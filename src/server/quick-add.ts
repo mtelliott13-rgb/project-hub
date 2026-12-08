@@ -316,10 +316,32 @@ export async function parseQuickAdd(text: string, deps: QuickAddDeps): Promise<P
   return { status: 'preview', draft: check.draft, backend, confidence: check.confidence };
 }
 
+/**
+ * Why `claude -p --output-format json` failed, as a fixed phrase (never its text, which could echo the prompt):
+ * usage limit, signed out, or the API's HTTP status.
+ */
+export function cliFailure(stdout: unknown): string | null {
+  if (typeof stdout !== 'string' || !stdout.trim().startsWith('{')) return null;
+  let out: { is_error?: unknown; result?: unknown; api_error_status?: unknown };
+  try {
+    out = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  const text = typeof out.result === 'string' ? out.result : '';
+  if (/usage limit|limit reached|rate.?limit/i.test(text) || out.api_error_status === 429) return 'usage limit reached';
+  if (/log ?in|logged out|sign.?in|authenticat|unauthori[sz]ed|invalid api key/i.test(text) || out.api_error_status === 401) return 'not signed in';
+  if (typeof out.api_error_status === 'number') return `API error ${out.api_error_status}`;
+  return null;
+}
+
 /** A short, safe reason: never the command line (it holds the prompt) or raw output. */
-function short(e: Error & { timedOut?: boolean; exitCode?: number }): string {
+export function short(e: Error & { timedOut?: boolean; exitCode?: number; stdout?: unknown }): string {
   if (e.timedOut || e.name === 'TimeoutError') return 'timed out';
-  if (typeof e.exitCode === 'number') return `Claude Code exited ${e.exitCode}`;
+  if (typeof e.exitCode === 'number') {
+    const why = cliFailure(e.stdout);
+    return `Claude Code exited ${e.exitCode}${why ? `: ${why}` : ''}`;
+  }
   if (e instanceof SyntaxError) return 'not JSON';
   if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 'claude not found';
   return e.message.slice(0, 120);

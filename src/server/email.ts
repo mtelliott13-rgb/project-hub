@@ -17,7 +17,7 @@
 // Never: bodies, attachments, sending, archiving, labelling, deleting or
 // marking anything read. Email never goes through /agent or MCP.
 import crypto from 'node:crypto';
-import { and, desc, eq, lt, notInArray } from 'drizzle-orm';
+import { and, count, desc, eq, isNotNull, lt, notInArray } from 'drizzle-orm';
 import type { Db } from './db/index.ts';
 import { emailContacts, emailCorrections, emailMessages, type EmailMessage } from './db/schema.ts';
 import { GRANTED_SCOPES, GMAIL_SCOPE, EMAIL_ENABLED, emailEnabled, gmailGranted } from './connectors/google.ts';
@@ -44,6 +44,7 @@ import {
   type SortInput,
 } from './email-rules.ts';
 import { BATCH_SIZE, MAX_BATCHES, sortBatch, type SortDeps } from './email-sort.ts';
+import { short as shortFailure } from './quick-add.ts';
 
 /** Inbox messages kept at most (newest first). */
 export const MAX_MESSAGES = 1000;
@@ -64,10 +65,26 @@ const S = {
   lastError: 'email.last-error',
   contactsAt: 'email.contacts-at',
   claudeSort: 'email.claude-sort',
+  claudeRun: 'email.claude-run',
+  claudeWaiting: 'email.claude-waiting',
 } as const;
 /** Bookkeeping deleted with the email data. (The Claude switch is a preference and stays.) */
 // The school domain and label name are preferences too, and stay.
-const DATA_SETTINGS = [S.historyId, S.account, S.schoolLabelId, S.lastSyncAt, S.lastError, S.contactsAt];
+const DATA_SETTINGS = [S.historyId, S.account, S.schoolLabelId, S.lastSyncAt, S.lastError, S.contactsAt, S.claudeRun, S.claudeWaiting];
+
+/** After a failed Claude run, wait this long before the next (doubling per failed run in a row, up to the cap). */
+export const SORT_BACKOFF_MS = 10 * 60_000;
+export const SORT_BACKOFF_MAX_MS = 6 * 60 * 60_000;
+/** Failed answers (not timeouts or a missing/signed-out claude) a message may cause before it's left as Other. */
+export const SORT_STRIKES = 3;
+
+/** Whether a failed Claude call was about the answer itself, rather than Claude being unreachable, slow or signed out. */
+export function isAnswerProblem(e: unknown): boolean {
+  return e instanceof SyntaxError || (e instanceof Error && /cut off|declined|sent no answer/.test(e.message));
+}
+
+/** The last Claude sorting run, kept for the Settings line. Never holds email content. */
+export type ClaudeRun = { at: string; ok: boolean; sorted: number; error: string | null; retryAt: string | null };
 
 export type EmailState = 'off' | 'not-set-up' | 'needs-reconnect' | 'needs-gmail' | 'ready' | 'error';
 export type EmailStatus = {
@@ -82,7 +99,11 @@ export type EmailStatus = {
   /** The Google connector's client is saved, so Connect/Reconnect can be clicked. */
   canConnect: boolean;
   sample: boolean;
+  /** Claude sorting, as counts (null while Google isn't set up). */
+  claude: ClaudeStats | null;
 };
+
+export type ClaudeStats = { sorted: number; waiting: number | null; lastRun: ClaudeRun | null };
 
 export type EmailDeps = {
   db: Db;
@@ -109,8 +130,11 @@ export function emailService(deps: EmailDeps) {
   let contactsRunning: Promise<void> | null = null;
   let key: Buffer | null = null;
   let classifying: Promise<void> | null = null;
-  // Batches that failed outright, per message: after two, it's Other for good.
+  // Failed answers per message (not outages): after SORT_STRIKES, it's Other for good.
   const failures = new Map<string, number>();
+  // Failed runs in a row, and when the next may start (in memory: a restart tries again).
+  let failedRuns = 0;
+  let nextTryAt = 0;
 
   const get = (k: string) => getSetting(db, k);
   const set = (k: string, v: unknown) => setSetting(db, k, v);
@@ -141,7 +165,7 @@ export function emailService(deps: EmailDeps) {
 
   function status(): EmailStatus {
     if (!registry.ids().includes('google')) {
-      return { state: 'off', enabled: false, claudeSort: false, lastSyncAt: null, error: null, schoolDomain: null, schoolLabel: null, canConnect: false, sample };
+      return { state: 'off', enabled: false, claudeSort: false, lastSyncAt: null, error: null, schoolDomain: null, schoolLabel: null, canConnect: false, sample, claude: null };
     }
     const ctx = google();
     const enabled = sample || emailEnabled(ctx);
@@ -149,13 +173,20 @@ export function emailService(deps: EmailDeps) {
     const lastSyncAt = (get(S.lastSyncAt) as string | null) ?? null;
     const error = (get(S.lastError) as string | null) ?? null;
     const canConnect = !sample && typeof ctx.getSetting('client-id') === 'string';
-    const base = { enabled, claudeSort: get(S.claudeSort) === true, lastSyncAt, error: null as string | null, schoolDomain: schoolDomain(), schoolLabel: schoolLabel(), canConnect, sample };
+    const base = { enabled, claudeSort: get(S.claudeSort) === true, lastSyncAt, error: null as string | null, schoolDomain: schoolDomain(), schoolLabel: schoolLabel(), canConnect, sample, claude: claudeStats() };
     if (sample) return { ...base, state: 'ready' };
     if (!enabled) return { ...base, state: 'off' };
     if (conn === 'not-set-up') return { ...base, state: 'not-set-up' };
     if (conn === 'needs-reconnect') return { ...base, state: 'needs-reconnect' };
     if (!gmailGranted(ctx)) return { ...base, state: 'needs-gmail' };
     return error ? { ...base, state: 'error', error } : { ...base, state: 'ready' };
+  }
+  /** Counts only: how many cached messages Claude has answered, how many wait for it, and the last run. */
+  function claudeStats(): ClaudeStats {
+    const sorted = db.select({ n: count() }).from(emailMessages).where(isNotNull(emailMessages.classifiedAt)).get()?.n ?? 0;
+    const waiting = get(S.claudeWaiting);
+    const run = get(S.claudeRun) as ClaudeRun | null;
+    return { sorted, waiting: typeof waiting === 'number' ? waiting : null, lastRun: run ?? null };
   }
   const canSync = () => {
     const s = status().state;
@@ -392,7 +423,10 @@ export function emailService(deps: EmailDeps) {
   function setClaudeSort(on: boolean) {
     set(S.claudeSort, on ? true : null);
     onChange();
-    if (on) void classifyPending();
+    if (on) {
+      retrySorting();
+      void classifyPending();
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -435,6 +469,7 @@ export function emailService(deps: EmailDeps) {
     if (only?.domain) rows = rows.filter((r) => r.fromDomain === only.domain || r.fromDomain.endsWith(`.${only.domain}`));
     if (rows.length === 0) return 0;
     const inputs = await sortInputs(rows);
+    if (!only) set(S.claudeWaiting, rows.filter((r) => !r.classifiedAt && !decidedByRules(inputs.get(r.id)!)).length);
     let changed = 0;
     db.transaction((tx) => {
       for (const r of rows) {
@@ -456,11 +491,16 @@ export function emailService(deps: EmailDeps) {
     if (classifying) return classifying;
     const sorter = deps.sorter;
     if (sample || !sorter || get(S.claudeSort) !== true || sorter.backend() === 'none') return Promise.resolve();
+    // Backing off after a failed run (Sync now and switching Claude on retry straight away).
+    if (now().getTime() < nextTryAt) return Promise.resolve();
     classifying = (async () => {
       const rows = db.select().from(emailMessages).orderBy(desc(emailMessages.receivedAt)).all().filter((r) => !r.classifiedAt);
       if (rows.length === 0) return;
       const inputs = await sortInputs(rows);
       const pending = rows.filter((r) => !decidedByRules(inputs.get(r.id)!));
+      if (pending.length === 0) return;
+      let sorted = 0;
+      let failure: string | null = null;
       for (let b = 0; b < MAX_BATCHES && b * BATCH_SIZE < pending.length; b++) {
         // Turned off, or Email off, while running: stop.
         if (get(S.claudeSort) !== true || !status().enabled) break;
@@ -481,20 +521,32 @@ export function emailService(deps: EmailDeps) {
                 .run();
             }
           });
+          sorted += batch.length;
         } catch (e) {
           // Never log what was sent: only that it failed.
-          const err = e as Error & { timedOut?: boolean };
-          log(`Email: Claude sorting failed (${err.timedOut || err.name === 'TimeoutError' ? 'timed out' : err.message.slice(0, 120)}); trying again at the next sync`);
-          db.transaction((tx) => {
-            for (const r of batch) {
-              const n = (failures.get(r.id) ?? 0) + 1;
-              failures.set(r.id, n);
-              if (n >= 2) tx.update(emailMessages).set({ claudeBucket: 'other', claudeReason: null, claudeConfidence: 0, classifiedAt: at }).where(eq(emailMessages.id, r.id)).run();
-            }
-          });
+          failure = e instanceof Error ? shortFailure(e) : 'failed';
+          failedRuns++;
+          const wait = Math.min(SORT_BACKOFF_MS * 2 ** (failedRuns - 1), SORT_BACKOFF_MAX_MS);
+          nextTryAt = now().getTime() + wait;
+          log(`Email: Claude sorting failed (${failure}); trying again in ${Math.round(wait / 60_000)} min`);
+          // Only a bad answer counts against the messages; an outage, timeout or sign-in problem never does.
+          if (isAnswerProblem(e)) {
+            db.transaction((tx) => {
+              for (const r of batch) {
+                const n = (failures.get(r.id) ?? 0) + 1;
+                failures.set(r.id, n);
+                if (n >= SORT_STRIKES) tx.update(emailMessages).set({ claudeBucket: 'other', claudeReason: null, claudeConfidence: 0, classifiedAt: at }).where(eq(emailMessages.id, r.id)).run();
+              }
+            });
+          }
           break;
         }
       }
+      if (!failure) {
+        failedRuns = 0;
+        nextTryAt = 0;
+      }
+      set(S.claudeRun, { at: now().toISOString(), ok: !failure, sorted, error: failure, retryAt: failure ? new Date(nextTryAt).toISOString() : null } satisfies ClaudeRun);
       await resort();
     })()
       .catch((e: unknown) => log(`Email: Claude sorting stopped: ${safe(e)}`))
@@ -502,6 +554,12 @@ export function emailService(deps: EmailDeps) {
         classifying = null;
       });
     return classifying;
+  }
+
+  /** Clears the back-off so the next sync asks Claude again (Sync now, switching Claude on). */
+  function retrySorting() {
+    failedRuns = 0;
+    nextTryAt = 0;
   }
 
   /** Why a whole-domain correction isn't allowed for this domain, or null. */
@@ -556,7 +614,7 @@ export function emailService(deps: EmailDeps) {
       .all();
   }
 
-  return { status, sync, refreshContacts, wipe, setEnabled, setClaudeSort, setSchool, list, resort, classifyPending, correct, clearCorrection, domainRefusal, hash, claudeSortOn: () => get(S.claudeSort) === true };
+  return { status, sync, retrySorting, refreshContacts, wipe, setEnabled, setClaudeSort, setSchool, list, resort, classifyPending, correct, clearCorrection, domainRefusal, hash, claudeSortOn: () => get(S.claudeSort) === true };
 }
 
 export type EmailService = ReturnType<typeof emailService>;

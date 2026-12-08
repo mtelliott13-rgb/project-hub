@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { EmailDto } from '../web/src/api.ts';
-import { companyOf, emailGroups, projectEmailSummary, senderOf, unreadFirst, unreadPriority } from '../web/src/email/model.ts';
+import { companyOf, emailGroups, projectEmailSummary, senderOf, unreadFirst, unreadPriority, claudeSortLine } from '../web/src/email/model.ts';
 import { todaySummary } from '../web/src/today/model.ts';
 
 const NOW = Date.parse('2026-12-02T12:00:00Z');
@@ -73,5 +73,20 @@ describe('sample email', () => {
     const addresses = [...seed.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0]);
     expect(addresses.length).toBeGreaterThan(10);
     for (const a of addresses) expect(a).toMatch(/@([a-z0-9-]+\.)*example$|@example\.(com|org|net)$/);
+  });
+});
+
+describe('claudeSortLine', () => {
+  const clock = (iso: string) => iso.slice(11, 16);
+  it('says what Claude has sorted, what waits and when it last ran', () => {
+    expect(claudeSortLine({ sorted: 120, waiting: 0, lastRun: { at: '2026-01-05T11:40:00Z', ok: true, sorted: 25, error: null, retryAt: null } }, clock)).toBe('Claude sorted 120 · 0 waiting · last run 11:40');
+    expect(claudeSortLine({ sorted: 0, waiting: 7, lastRun: null }, clock)).toBe('Claude sorted 0 · 7 waiting · not run yet');
+    expect(claudeSortLine({ sorted: 3, waiting: null, lastRun: null }, clock)).toBe('Claude sorted 3 · not run yet');
+    expect(claudeSortLine({ sorted: 92, waiting: 0, lastRun: null }, clock)).toBe('Claude sorted 92 · 0 waiting');
+  });
+  it('names a failed run and when it tries again', () => {
+    expect(claudeSortLine({ sorted: 5, waiting: 2, lastRun: { at: '2026-01-05T11:40:00Z', ok: false, sorted: 0, error: 'timed out', retryAt: '2026-01-05T11:50:00Z' } }, clock)).toBe(
+      'Claude sorted 5 · 2 waiting · last run failed at 11:40 (timed out), trying again at 11:50',
+    );
   });
 });
