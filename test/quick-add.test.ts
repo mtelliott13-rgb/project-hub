@@ -11,6 +11,8 @@ import { anthropicConnector } from '../src/server/connectors/anthropic.ts';
 import { openDb } from '../src/server/db/index.ts';
 import { calendarEvents, tasks } from '../src/server/db/schema.ts';
 import {
+  cliFailure,
+  short,
   checkParsed,
   cliArgs,
   HAIKU_MODEL,
@@ -279,5 +281,17 @@ describe('preview wording', () => {
     expect(allDayReminderText(900)).toBe('9:00 AM the day before');
     expect(allDayReminderText(0)).toBe('at midnight');
     expect(allDayReminderText(2 * 1440 + 900)).toBe('9:00 AM, 3 days before');
+  });
+});
+
+describe('why claude -p failed (fixed phrases only)', () => {
+  const failed = (stdout: string) => Object.assign(new Error('Command failed: claude -p … secret prompt'), { exitCode: 1, stdout });
+  it('names a usage limit, a sign-in problem or the API status, never the output text', () => {
+    expect(short(failed(JSON.stringify({ is_error: true, result: 'Claude AI usage limit reached|1765000000' })))).toBe('Claude Code exited 1: usage limit reached');
+    expect(short(failed(JSON.stringify({ is_error: true, result: 'Invalid API key · Please run /login' })))).toBe('Claude Code exited 1: not signed in');
+    expect(short(failed(JSON.stringify({ is_error: true, result: 'Overloaded: Meeting with Pat tomorrow', api_error_status: 529 })))).toBe('Claude Code exited 1: API error 529');
+    expect(short(failed('not json Meeting with Pat'))).toBe('Claude Code exited 1');
+    expect(cliFailure(undefined)).toBeNull();
+    expect(cliFailure(JSON.stringify({ is_error: true, result: 'Meeting with Pat' }))).toBeNull();
   });
 });

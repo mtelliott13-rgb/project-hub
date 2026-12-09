@@ -81,6 +81,7 @@ export function addEmailRoutes(app: Hono, { email, origins }: EmailRouteDeps) {
     if (!ownOrigin(c)) return refuse(c);
     const s = email.status();
     if (s.state !== 'ready' && s.state !== 'error') return c.json({ error: 'Email is not connected', code: s.state, status: s }, 409);
+    email.retrySorting();
     await email.sync();
     return c.json({ status: email.status() });
   });

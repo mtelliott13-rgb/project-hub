@@ -310,6 +310,13 @@ export type EmailStatus = {
   error: string | null;
   canConnect: boolean;
   sample: boolean;
+  /** Claude sorting, as counts only (null while Google isn't set up). */
+  claude: EmailClaudeStats | null;
+};
+export type EmailClaudeStats = {
+  sorted: number;
+  waiting: number | null;
+  lastRun: { at: string; ok: boolean; sorted: number; error: string | null; retryAt: string | null } | null;
 };
 export type EmailBucket = 'priority' | 'other' | 'low';
 export type EmailDto = {
